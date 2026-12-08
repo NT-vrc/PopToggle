@@ -3,8 +3,8 @@
   "displayName": "Pop Toggle Generator",
   "version": "6.0.0",
   "unity": "2022.3",
-  "description": "VRChat 아바타용 팝 토글 자동 생성 에디터 툴 (Tools 메뉴에서 실행)",
-  "author": {
+  "description": "VRChat avatar pop toggle generator license: MIT",
+  "author": {NTNT
     "name": "PopToggle",
     "email": ""
   },
