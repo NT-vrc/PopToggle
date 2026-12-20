@@ -1,9 +1,22 @@
 // =====================================================================================
-//  Pop Toggle Generator  v6  (VRChat Avatar / Unity Editor Tool)
+//  Pop Toggle Generator  v7  (VRChat Avatar / Unity Editor Tool)
 // -------------------------------------------------------------------------------------
 //  배치 : 반드시 "Editor" 폴더 안.  예) Assets/AvatarTools/PopToggle/Editor/PopToggleGeneratorWindow.cs
 //  메뉴 : Tools > Avatar Pop Toggle Generator
 //  환경 : Unity 2022.3 LTS / VRChat SDK3 Avatars / Modular Avatar(선택, 리플렉션으로 감지)
+//
+// =====================================================================================
+//  v7 추가 기능 (v6 대비) — 코드 안에서는 [v7] 주석으로 표시
+//  ※ 기존 클립/레이어 구조/Weight, PhysBone, BodyPart 등장, MA 보존 로직은 v6 그대로
+// =====================================================================================
+//  1. 고급 설정 > "벗을 때 다른 메쉬 셰이프키 같이 조절"
+//     · 목록: SkinnedMeshRenderer + 셰이프키 + 벗었을 때 값 + 입었을 때 값
+//       예) 상의 밑단 들어올림 키를 벗을 때 100 → 겹친 상의가 살짝 올라가 BodyPart가 가려지지 않음
+//     · 기존 Cloth 레이어 클립(Worn/Pull/Drop/Off)에 커브만 추가 → 새 레이어/파라미터 없음
+//       Worn = 입었을 때 값, Drop = 바지가 내려가는 앞부분에서 벗었을 때 값으로 부드럽게 이동,
+//       Off = 벗었을 때 값, Pull = 당긴 양만큼 비례
+//     · 목록이 비어 있으면 생성물은 v6와 완전히 같음
+//     · 주의: 같은 셰이프키를 다른 토글도 제어하면 이 툴의 Cloth 레이어가 덮어쓸 수 있음
 //
 // =====================================================================================
 //  v6 UI/UX 개선 (v5 대비) — 코드 안에서는 [v6] 주석으로 표시
@@ -241,6 +254,17 @@ namespace AvatarTools.PopToggle
         [SerializeField] private float releaseThreshold = 0.05f;
         [SerializeField] private bool allowSelfContact = false;
 
+        // ---- [v7] 벗을 때 다른 메쉬 셰이프키 같이 조절 ----
+        [Serializable]
+        private class ShapeSyncEntry
+        {
+            public SkinnedMeshRenderer renderer;
+            public string shape = "";
+            public float onValue = 100f;    // 벗었을 때 (메인 토글 ON)
+            public float offValue = 0f;     // 입었을 때 (메인 토글 OFF)
+        }
+        [SerializeField] private List<ShapeSyncEntry> shapeSyncs = new List<ShapeSyncEntry>();
+
         // ---- 출력 ----
         [SerializeField] private string outputRoot = "Assets/AvatarPopToggle";
         [SerializeField] private bool writeDefaults = false;
@@ -309,6 +333,7 @@ namespace AvatarTools.PopToggle
         [SerializeField] private bool foldPhysBone = false;       // [v6] 고급 > PhysBone
         [SerializeField] private bool foldSound = false;          // [v6] 고급 > 사운드
         [SerializeField] private bool foldGrab = false;           // [v6] 고급 > 잡아내리기
+        [SerializeField] private bool foldShapeSync = false;      // [v7] 고급 > 다른 메쉬 셰이프키
         [SerializeField] private bool foldOutput = false;         // [v6] 고급 > 출력 / 통합
 
         // [v6] 마지막 생성 결과 (창 안 결과 패널용)
@@ -414,7 +439,7 @@ namespace AvatarTools.PopToggle
             EnsureStyles();
             scroll = EditorGUILayout.BeginScrollView(scroll);
 
-            EditorGUILayout.LabelField("Pop Toggle Generator  v6", titleStyle);
+            EditorGUILayout.LabelField("Pop Toggle Generator  v7", titleStyle);   // [v7]
             EditorGUILayout.Space(2);
 
             // =============== [v6] 기본 설정 ===============
@@ -485,6 +510,7 @@ namespace AvatarTools.PopToggle
                     DrawAdvancedPhysBone();
                     DrawAdvancedSound();
                     DrawAdvancedGrab();
+                    DrawAdvancedShapeSync();   // [v7]
                     DrawAdvancedOutput();
                 }
             }
@@ -714,6 +740,8 @@ namespace AvatarTools.PopToggle
             lastResultLines.Add($"바지 퇴장: {ctx.slideMode}" + (ctx.slideMode == SlideMode.BlendShape ? $" ('{ctx.blendShape}')" : ""));
             lastResultLines.Add("사운드: " + (SoundActive ? soundClip.name : useSound ? "클립 없음 → 건너뜀" : "사용 안 함"));
             lastResultLines.Add("잡아내리기: " + (buildGrab ? "생성" : "사용 안 함"));
+            if (ctx.shapeSyncs.Count > 0)   // [v7]
+                lastResultLines.Add("같이 조절할 셰이프키: " + string.Join(", ", ctx.shapeSyncs.Select(x => $"{x.path.Split('/').Last()}.{x.shape} ({x.off:0}→{x.on:0})")));
             lastResultLines.Add(usedMA ? "통합: Modular Avatar (비파괴)" : "통합: 직접 등록 → FX 레이어 수동 병합 필요 (Console 참고)");
             lastResultLines.Add($"출력 폴더: {folder}");
         }
@@ -863,6 +891,53 @@ namespace AvatarTools.PopToggle
                     allowSelfContact = EditorGUILayout.Toggle("본인 손 허용 (테스트용)", allowSelfContact);
                     EditorGUILayout.HelpBox("런타임에서 메뉴의 잡아내리기 토글을 켜야 동작합니다. 저장되지 않아 접속할 때마다 OFF로 시작합니다.", MessageType.None);
                 }
+            }
+        }
+
+        // [v7] 벗을 때 다른 메쉬 셰이프키 같이 조절
+        private void DrawAdvancedShapeSync()
+        {
+            if (shapeSyncs == null) shapeSyncs = new List<ShapeSyncEntry>();
+            string title = "벗을 때 다른 메쉬 셰이프키 같이 조절" + (shapeSyncs.Count > 0 ? $" ({shapeSyncs.Count})" : "");
+            foldShapeSync = EditorGUILayout.Foldout(foldShapeSync, title, true);
+            if (!foldShapeSync) return;
+            using (new EditorGUI.IndentLevelScope())
+            {
+                EditorGUILayout.HelpBox("예) 상의가 바지 위를 덮을 때, 상의의 밑단 들어올림 셰이프키를 벗을 때만 올립니다.\n바지가 내려가는 동안 부드럽게 바뀌고, 다시 입으면 '입었을 때 값'으로 돌아옵니다.", MessageType.None);
+                int remove = -1;
+                for (int i = 0; i < shapeSyncs.Count; i++)
+                {
+                    var e = shapeSyncs[i];
+                    using (new EditorGUILayout.VerticalScope(EditorStyles.helpBox))
+                    {
+                        using (new EditorGUILayout.HorizontalScope())
+                        {
+                            e.renderer = (SkinnedMeshRenderer)EditorGUILayout.ObjectField(new GUIContent($"메쉬 {i + 1}", "셰이프키를 바꿀 메쉬 (예: 상의)"), e.renderer, typeof(SkinnedMeshRenderer), true);
+                            if (GUILayout.Button("삭제", EditorStyles.miniButton, GUILayout.Width(44))) remove = i;
+                        }
+                        if (e.renderer == null) continue;
+                        if (avatar != null && !e.renderer.transform.IsChildOf(avatar.transform))
+                            EditorGUILayout.HelpBox("아바타 하위의 메쉬가 아니라서 생성 시 건너뜁니다.", MessageType.Warning);
+                        if (e.renderer.sharedMesh == null || e.renderer.sharedMesh.blendShapeCount == 0)
+                        {
+                            EditorGUILayout.HelpBox("이 메쉬에는 셰이프키가 없습니다.", MessageType.Warning);
+                            continue;
+                        }
+                        EditorGUI.BeginChangeCheck();
+                        e.shape = BlendShapePopup("셰이프키", e.renderer, e.shape);
+                        if (EditorGUI.EndChangeCheck() && !string.IsNullOrEmpty(e.shape))
+                        {
+                            int bi = e.renderer.sharedMesh.GetBlendShapeIndex(e.shape);
+                            if (bi >= 0) e.offValue = e.renderer.GetBlendShapeWeight(bi);   // 지금 씬 값을 입었을 때 값으로
+                        }
+                        e.onValue = EditorGUILayout.Slider("벗었을 때 값", e.onValue, 0f, 100f);
+                        e.offValue = EditorGUILayout.Slider("입었을 때 값", e.offValue, 0f, 100f);
+                    }
+                }
+                if (remove >= 0) shapeSyncs.RemoveAt(remove);
+                if (GUILayout.Button("+ 메쉬 추가")) shapeSyncs.Add(new ShapeSyncEntry());
+                if (shapeSyncs.Count > 0)
+                    EditorGUILayout.HelpBox("같은 셰이프키를 다른 토글도 움직이면 이 설정이 그 값을 덮어쓸 수 있습니다.", MessageType.None);
             }
         }
 
@@ -1537,6 +1612,7 @@ namespace AvatarTools.PopToggle
             public string sfxPath;
 
             public float duration, clothEnd, popStart, pbOn;
+            public List<(string path, string shape, float on, float off)> shapeSyncs = new List<(string, string, float, float)>();   // [v7]
         }
 
         private class Clips
@@ -1584,6 +1660,23 @@ namespace AvatarTools.PopToggle
                 }
             }
             c.bodyHideShape = (!c.bodySeparate && bodyInfo.renderer is SkinnedMeshRenderer) ? bodyHideBlendShape : "";
+
+            // [v7] 같이 조절할 셰이프키 (잘못된 항목은 건너뜀, 생성은 계속)
+            if (shapeSyncs != null)
+            {
+                var seen = new HashSet<string>();
+                foreach (var e in shapeSyncs)
+                {
+                    if (e == null || e.renderer == null || string.IsNullOrEmpty(e.shape)) continue;
+                    if (!e.renderer.transform.IsChildOf(c.root)) { Debug.LogWarning($"[PopToggle] '{e.renderer.name}'은 아바타 하위가 아니라 셰이프키 연동에서 건너뜀", e.renderer); continue; }
+                    if (e.renderer.sharedMesh == null || e.renderer.sharedMesh.GetBlendShapeIndex(e.shape) < 0) { Debug.LogWarning($"[PopToggle] '{e.renderer.name}'에 셰이프키 '{e.shape}'가 없어 건너뜀", e.renderer); continue; }
+                    string path = PathOf(e.renderer.transform, c.root);
+                    if (e.renderer.transform == clothing && clothInfo.mode == SlideMode.BlendShape && e.shape == clothBlendShape)
+                    { Debug.LogWarning($"[PopToggle] '{e.shape}'는 바지 내림 셰이프키와 같아 건너뜀", e.renderer); continue; }
+                    if (!seen.Add(path + "|" + e.shape)) continue;
+                    c.shapeSyncs.Add((path, e.shape, Mathf.Clamp(e.onValue, 0f, 100f), Mathf.Clamp(e.offValue, 0f, 100f)));
+                }
+            }
 
             c.clothPath = PathOf(clothing, c.root);
             c.clothType = clothInfo.renderer.GetType();
@@ -1806,6 +1899,14 @@ namespace AvatarTools.PopToggle
             SetCurve(clip, c.clothPath, c.clothType, p + ".a", make(pts.Select(x => (x.t, x.alpha * c.baseColor.a)).ToArray()));
         }
 
+        /// <summary>[v7] 다른 메쉬 셰이프키: a = 0(입음) ~ 1(벗음) 을 입었을 때 값 ~ 벗었을 때 값으로 보간</summary>
+        private static void KeyShapeSync(AnimationClip clip, Ctx c, (float t, float a)[] pts, Func<(float, float)[], AnimationCurve> make)
+        {
+            foreach (var s in c.shapeSyncs)
+                SetCurve(clip, s.path, typeof(SkinnedMeshRenderer), $"blendShape.{s.shape}",
+                    make(pts.Select(p => (p.t, Mathf.Lerp(s.off, s.on, p.a))).ToArray()));
+        }
+
         private void KeyClothActive(AnimationClip clip, Ctx c, AnimationCurve active)
             => SetCurve(clip, c.clothPath, typeof(GameObject), "m_IsActive", active);
 
@@ -1816,6 +1917,7 @@ namespace AvatarTools.PopToggle
             KeyClothActive(clip, c, Constant((0f, 1f), (f, 1f)));
             KeyClothSlide(clip, c, new[] { (0f, 0f), (f, 0f) }, Constant);
             KeyClothAlpha(clip, c, new[] { (0f, 1f), (f, 1f) }, Constant);
+            KeyShapeSync(clip, c, new[] { (0f, 0f), (f, 0f) }, Constant);   // [v7]
             return clip;
         }
 
@@ -1826,6 +1928,7 @@ namespace AvatarTools.PopToggle
             KeyClothActive(clip, c, Constant((0f, 1f), (1f, 1f)));
             KeyClothSlide(clip, c, new[] { (0f, 0f), (1f, pullMaxRatio) }, Linear);
             KeyClothAlpha(clip, c, new[] { (0f, 1f), (1f, 1f) }, Constant);
+            KeyShapeSync(clip, c, new[] { (0f, 0f), (1f, pullMaxRatio) }, Linear);   // [v7] 당긴 만큼 비례
             return clip;
         }
 
@@ -1837,6 +1940,7 @@ namespace AvatarTools.PopToggle
             KeyClothSlide(clip, c, new[] { (0f, 0f), (E * 0.35f, 0.10f), (E * 0.70f, 0.50f), (E, 1f), (D, 1f) }, Smooth);
             KeyClothAlpha(clip, c, new[] { (0f, 1f), (E * fadeStartRatio, 1f), (E, 0f), (D, 0f) }, Smooth);
             KeyClothActive(clip, c, Constant((0f, 1f), (E, 0f), (D, 0f)));
+            KeyShapeSync(clip, c, new[] { (0f, 0f), (E * 0.45f, 1f), (D, 1f) }, Smooth);   // [v7] 바지가 내려가는 앞부분에서 변경 완료
             return clip;
         }
 
@@ -1847,6 +1951,7 @@ namespace AvatarTools.PopToggle
             KeyClothActive(clip, c, Constant((0f, 0f), (f, 0f)));
             KeyClothSlide(clip, c, new[] { (0f, 1f), (f, 1f) }, Constant);
             KeyClothAlpha(clip, c, new[] { (0f, 0f), (f, 0f) }, Constant);
+            KeyShapeSync(clip, c, new[] { (0f, 1f), (f, 1f) }, Constant);   // [v7]
             return clip;
         }
 
@@ -2301,6 +2406,17 @@ namespace AvatarTools.PopToggle
                     sb.AppendLine($"   (씬에서 '{rend.name}'이 꺼져 있음 → {(clips.visShow != null ? "등장 시 켜짐" : "보이지 않음!")})");
             }
             sb.AppendLine($"● 바지: {c.clothPath} | 방식 {c.slideMode}" + (c.slideMode == SlideMode.BlendShape ? $" ('{c.blendShape}')" : c.slideMode == SlideMode.Transform ? $" ({c.slidePath}, {slideDistance}m)" : ""));
+
+            // [v7] 셰이프키 연동 확인
+            foreach (var s in c.shapeSyncs)
+            {
+                var b = EditorCurveBinding.FloatCurve(s.path, typeof(SkinnedMeshRenderer), $"blendShape.{s.shape}");
+                var cOff = AnimationUtility.GetEditorCurve(clips.clothOff, b);
+                var cWorn = AnimationUtility.GetEditorCurve(clips.clothWorn, b);
+                bool okS = cOff != null && cWorn != null;
+                sb.AppendLine($"● 셰이프키 연동: {s.path}.{s.shape} 입음 {s.off:0} / 벗음 {s.on:0} " + (okS ? "(OK)" : "키 없음!"));
+                if (!okS) ok = false;
+            }
 
             // [v4] 충돌은 "정보"로만 표시: 등장 후 Weight 0으로 물러나므로 기존 기능이 우선
             var targetPaths = new HashSet<string>(c.bodyPaths);
