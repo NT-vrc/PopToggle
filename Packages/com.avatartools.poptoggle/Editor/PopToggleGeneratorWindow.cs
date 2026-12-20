@@ -1,5 +1,5 @@
 // =====================================================================================
-//  Pop Toggle Generator  v7.5  (VRChat Avatar / Unity Editor Tool)
+//  Pop Toggle Generator  v7.6  (VRChat Avatar / Unity Editor Tool)
 // -------------------------------------------------------------------------------------
 //  배치 : 반드시 "Editor" 폴더 안.  예) Assets/AvatarTools/PopToggle/Editor/PopToggleGeneratorWindow.cs
 //  메뉴 : Tools > Avatar Pop Toggle Generator
@@ -24,6 +24,9 @@
 //  4. (7.3) 올릴 높이 최대 80cm / 범위 최대 100cm, 직선 감쇠로 많이 올려도 접힘 없음, 바깥 밀기 최대 2cm
 //  5. (7.4) 걷어 올림 방식 변경: 새 밑단선 아래 천만 접어 올리고 위쪽은 그대로 (7.3의 상의 전체가 올라가는 문제 수정)
 //          "만든 셰이프키 삭제" 버튼: 원래 메쉬로 되돌림
+//  7. (7.6) BodyPart에 같은 본을 쓰는 다른 버전 메쉬(예: uped/downed)가 있으면,
+//          등장할 때 그 버전의 오브젝트/Renderer를 강제로 켜지 않음 → 두 개가 동시에 보이던 문제 수정
+//          (공통 상위 오브젝트는 계속 켬. 어느 버전을 보일지는 기존 기믹이 결정)
 //  6. (7.5) "같이 올릴 메쉬 (단추 등)": 상의와 따로 된 메쉬도 같은 밑단선으로 함께 접어 올림 (자동 찾기: 상의 하위 + 이름에 button/단추)
 //          켜져 있는 다른 셰이프키를 반영한 실제 모습 기준으로 계산
 //  3. (7.2) "씬에서 미리보기" 토글: 켜면 씬의 메쉬에 '벗었을 때 값'을 바로 적용해 모양 확인
@@ -518,7 +521,7 @@ namespace AvatarTools.PopToggle
             EnsureStyles();
             scroll = EditorGUILayout.BeginScrollView(scroll);
 
-            EditorGUILayout.LabelField("Pop Toggle Generator  v7.5", titleStyle);   // [v7]
+            EditorGUILayout.LabelField("Pop Toggle Generator  v7.6", titleStyle);   // [v7]
             EditorGUILayout.Space(2);
 
             // =============== [v6] 기본 설정 ===============
@@ -1984,6 +1987,7 @@ namespace AvatarTools.PopToggle
             public List<VRCPhysBone> physBones = new List<VRCPhysBone>();   // [v5] 이 툴 전용 PhysBone만 (0~1개)
             public List<string> pbPaths = new List<string>();
             public List<string> visActivePaths = new List<string>();       // [v5] 등장 시 Active = 1로 만들 오브젝트들
+            public List<string> variantNames = new List<string>();         // [v7.6] 같은 본을 쓰는 다른 버전 메쉬 (있으면 Renderer/자기 오브젝트 강제 표시 안 함)
             public GameObject sfx;
             public string sfxPath;
 
@@ -1997,6 +2001,25 @@ namespace AvatarTools.PopToggle
             public AnimationClip bodyHidden, bodyPop;                         // [v4] BodyPart 전용
             public AnimationClip jiggleOff, sfxOff, sfxPlay;
             public AnimationClip visShow, visHide;                            // [v5] 가시성 레이어
+        }
+
+        /// <summary>
+        /// [v7.6] BodyPart와 같은 본(스케일 대상)을 쓰는 다른 메쉬 = 다른 버전(uped/downed 등).
+        ///  아바타 본체(Viseme 메쉬)와 바지는 제외
+        /// </summary>
+        private List<SkinnedMeshRenderer> FindBodyVariants(Transform root)
+        {
+            var result = new List<SkinnedMeshRenderer>();
+            if (bodyInfo == null || bodyInfo.renderer == null || bodyInfo.bones == null || bodyInfo.bones.Count == 0 || !bodyInfo.separate) return result;
+            var popBones = new HashSet<Transform>(bodyInfo.bones);
+            var body = avatar != null ? avatar.VisemeSkinnedMesh : null;
+            foreach (var r in root.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                if (r == bodyInfo.renderer || r == body || r.sharedMesh == null) continue;
+                if (clothing != null && (r.transform == clothing || r.transform.IsChildOf(clothing))) continue;
+                if (r.bones != null && r.bones.Any(b => b != null && popBones.Contains(b))) result.Add(r);
+            }
+            return result;
         }
 
         private Ctx BuildContext()
@@ -2028,10 +2051,16 @@ namespace AvatarTools.PopToggle
             if (bodyInfo.renderer != null)
             {
                 var humanoid = GetHumanoidBones(out _);
+                // [v7.6] 같은 본을 쓰는 다른 버전 메쉬(예: uped / downed) 감지 → 기존 전환 기믹을 존중
+                var variants = FindBodyVariants(c.root);
+                c.variantNames = variants.Select(x => x.name).ToList();
                 for (var t = bodyInfo.renderer.transform; t != null && t != c.root; t = t.parent)
                 {
                     if (humanoid.Contains(t)) break;
                     if (clothing != null && clothing.IsChildOf(t) && t != bodyInfo.renderer.transform) continue; // 바지까지 포함하는 상위는 이미 켜져 있음
+                    // [v7.6] 다른 버전을 포함하지 않는 오브젝트(= 이 버전만의 오브젝트)는 강제로 켜지 않음
+                    //        → 기존 기믹이 끈 버전이 같이 튀어나오는 문제 방지. 공통 상위(SPS 루트 등)는 계속 켬
+                    if (variants.Count > 0 && !variants.Any(v => v.transform.IsChildOf(t))) continue;
                     c.visActivePaths.Add(PathOf(t, c.root));
                 }
             }
@@ -2410,7 +2439,8 @@ namespace AvatarTools.PopToggle
             var clip = NewClip($"{parameterName}_Vis_Show");
             float D = c.duration;
             foreach (var p in c.visActivePaths) SetCurve(clip, p, typeof(GameObject), "m_IsActive", Constant((0f, 1f), (D, 1f)));
-            SetCurve(clip, c.bodyRendererPath, c.bodyRendererType, "m_Enabled", Constant((0f, 0f), (c.popStart, 1f), (D, 1f)));
+            if (c.variantNames.Count == 0)   // [v7.6] 다른 버전이 있으면 Renderer는 기존 기믹에 맡김
+                SetCurve(clip, c.bodyRendererPath, c.bodyRendererType, "m_Enabled", Constant((0f, 0f), (c.popStart, 1f), (D, 1f)));
             return clip;
         }
 
@@ -2777,7 +2807,9 @@ namespace AvatarTools.PopToggle
             // [v5] 가시성 검증: 등장 시 반드시 켜지는지
             if (c.bodyRendererPath != null)
             {
-                if (clips.visShow != null)
+                if (clips.visShow != null && c.variantNames.Count > 0)   // [v7.6]
+                    sb.AppendLine($"● 가시성: 다른 버전 메쉬 감지 [{string.Join(", ", c.variantNames)}] → 어느 버전을 보일지는 기존 기믹에 맡김. 공통 상위만 강제 표시 {c.visActivePaths.Count}개");
+                else if (clips.visShow != null)
                 {
                     var en = AnimationUtility.GetEditorCurve(clips.visShow, EditorCurveBinding.FloatCurve(c.bodyRendererPath, c.bodyRendererType, "m_Enabled"));
                     bool okVis = en != null && en.Evaluate(c.duration) >= 0.5f;
