@@ -1,5 +1,5 @@
 // =====================================================================================
-//  Pop Toggle Generator  v7.6  (VRChat Avatar / Unity Editor Tool)
+//  Pop Toggle Generator  v7.7  (VRChat Avatar / Unity Editor Tool)
 // -------------------------------------------------------------------------------------
 //  배치 : 반드시 "Editor" 폴더 안.  예) Assets/AvatarTools/PopToggle/Editor/PopToggleGeneratorWindow.cs
 //  메뉴 : Tools > Avatar Pop Toggle Generator
@@ -27,6 +27,7 @@
 //  7. (7.6) BodyPart에 같은 본을 쓰는 다른 버전 메쉬(예: uped/downed)가 있으면,
 //          등장할 때 그 버전의 오브젝트/Renderer를 강제로 켜지 않음 → 두 개가 동시에 보이던 문제 수정
 //          (공통 상위 오브젝트는 계속 켬. 어느 버전을 보일지는 기존 기믹이 결정)
+//  8. (7.7) 걷어 올림 모양: 일자 / 가운데 아치(폭 조절), 앞쪽만, 앞으로 걷히는 정도
 //  6. (7.5) "같이 올릴 메쉬 (단추 등)": 상의와 따로 된 메쉬도 같은 밑단선으로 함께 접어 올림 (자동 찾기: 상의 하위 + 이름에 button/단추)
 //          켜져 있는 다른 셰이프키를 반영한 실제 모습 기준으로 계산
 //  3. (7.2) "씬에서 미리보기" 토글: 켜면 씬의 메쉬에 '벗었을 때 값'을 바로 적용해 모양 확인
@@ -280,6 +281,10 @@ namespace AvatarTools.PopToggle
             public float liftCm = 10f;      // [v7.1] 자동 생성: 걷어 올릴 높이
             public float bandCm = 25f;      // [v7.1] (7.4부터 사용 안 함, 저장값 호환용)
             public float rollCm = 3f;       // [v7.4] 접혀 올라간 부분 두께
+            public int hemShape = 1;        // [v7.7] 0 = 일자, 1 = 가운데 아치
+            public float archWidthCm = 28f; // [v7.7] 아치 폭 (전체)
+            public bool frontOnly = true;   // [v7.7] 앞쪽만 걷어 올림
+            public float forwardCm = 3f;    // [v7.7] 걷힌 천이 앞으로 나오는 정도
             public Mesh originalMesh;       // [v7.4] 되돌리기용 원래 메쉬
             public List<SkinnedMeshRenderer> extras = new List<SkinnedMeshRenderer>();   // [v7.5] 같이 올릴 메쉬 (단추 등)
             public bool extrasSearched;     // [v7.5] 자동 찾기를 한 번 했는지
@@ -521,7 +526,7 @@ namespace AvatarTools.PopToggle
             EnsureStyles();
             scroll = EditorGUILayout.BeginScrollView(scroll);
 
-            EditorGUILayout.LabelField("Pop Toggle Generator  v7.6", titleStyle);   // [v7]
+            EditorGUILayout.LabelField("Pop Toggle Generator  v7.7", titleStyle);   // [v7]
             EditorGUILayout.Space(2);
 
             // =============== [v6] 기본 설정 ===============
@@ -1013,6 +1018,11 @@ namespace AvatarTools.PopToggle
                                 e.liftCm = EditorGUILayout.Slider(new GUIContent("올릴 높이 (cm)", "밑단을 이만큼 위로 접어 올립니다. 그 위쪽 상의는 움직이지 않습니다"), e.liftCm, 1f, 50f);
                                 e.rollCm = EditorGUILayout.Slider(new GUIContent("접힌 부분 두께 (cm)", "접혀 올라간 천이 모이는 폭"), e.rollCm, 0.5f, 10f);
                                 if (e.rollCm > e.liftCm) e.rollCm = e.liftCm;
+                                // [v7.7] 모양
+                                e.hemShape = EditorGUILayout.Popup(new GUIContent("모양", "일자: 밑단 전체를 같은 높이로 / 가운데 아치: 가운데만 둥글게 걷어 올림"), e.hemShape, new[] { new GUIContent("일자"), new GUIContent("가운데 아치") });
+                                if (e.hemShape == 1) e.archWidthCm = EditorGUILayout.Slider(new GUIContent("아치 폭 (cm)", "걷어 올라가는 부분의 전체 폭. 양옆 바깥은 그대로"), e.archWidthCm, 8f, 70f);
+                                e.frontOnly = EditorGUILayout.Toggle(new GUIContent("앞쪽만", "켜면 뒤쪽 밑단은 그대로 둡니다"), e.frontOnly);
+                                e.forwardCm = EditorGUILayout.Slider(new GUIContent("앞으로 걷히는 정도 (cm)", "걷힌 천이 몸 앞쪽으로 들리는 정도"), e.forwardCm, 0f, 10f);
                                 // [v7.2] 미리보기 중이면 슬라이더를 놓을 때 다시 만들기
                                 if (EditorGUI.EndChangeCheck() && e.preview && e.shape == HemLiftShape) e.regenPending = true;
                                 if (e.regenPending && GUIUtility.hotControl == 0)
@@ -1158,24 +1168,45 @@ namespace AvatarTools.PopToggle
         /// [v7.4] 접어 올리기: 새 밑단선(bottom + lift) 아래의 정점만 새 밑단선 바로 아래 roll 폭으로 모음. 위쪽은 그대로.
         /// [v7.5] 기준 밑단(bottom)을 바깥에서 받음 → 상의와 단추 등 여러 메쉬에 같은 선을 적용
         /// </summary>
-        private bool ApplyHemLift(SkinnedMeshRenderer smr, Vector3[] world, Matrix4x4[] toWorld, float bottom, float lift, float roll, Vector3 center, out int moved)
+        private bool ApplyHemLift(ShapeSyncEntry e, SkinnedMeshRenderer smr, Vector3[] world, Matrix4x4[] toWorld, float bottom, float lift, float roll, Vector3 center, out int moved)   // [v7.7] e: 모양 설정
         {
             var src = smr.sharedMesh;
             int n = world.Length;
             var deltas = new Vector3[n];
             moved = 0;
+            // [v7.7] 아바타 기준 좌우/앞 방향
+            var axisRoot = avatar != null ? avatar.transform : smr.transform;
+            Vector3 right = Vector3.ProjectOnPlane(axisRoot.right, Vector3.up).normalized;
+            Vector3 fwd = Vector3.ProjectOnPlane(axisRoot.forward, Vector3.up).normalized;
+            float halfArch = Mathf.Max(0.01f, e.archWidthCm / 200f);
             for (int i = 0; i < n; i++)
             {
+                // [v7.7] 정점 위치(좌우·앞뒤)에 따라 이 자리의 올림 높이 결정
+                var local = world[i] - center;
+                float xr = Vector3.Dot(local, right), zf = Vector3.Dot(local, fwd);
+                float colLift = lift;
+                if (e.hemShape == 1)
+                {
+                    float u = Mathf.Abs(xr) / halfArch;
+                    colLift *= u >= 1f ? 0f : Mathf.Sqrt(1f - u * u);   // 반원형 아치: 가운데 최대, 양옆 0
+                }
+                if (e.frontOnly) colLift *= Mathf.Clamp01((zf + 0.02f) / 0.06f);   // 앞쪽만 (옆선 근처에서 부드럽게)
+                if (colLift < 0.003f) continue;
+                float colRoll = Mathf.Min(roll, colLift);
+
                 float h = world[i].y - bottom;
-                if (h >= lift) continue;
+                if (h >= colLift) continue;
                 if (h < 0f) h = 0f;   // 기준 밑단보다 더 아래 있는 정점(단추 끝 등)도 같이 모음
-                float newH = lift - roll * (1f - h / lift);
+                float fold = 1f - h / colLift;   // 0(새 밑단선) ~ 1(원래 밑단)
+                float newH = colLift - colRoll * fold;
                 float up = (bottom + newH) - world[i].y;
                 var outDir = new Vector3(world[i].x - center.x, 0f, world[i].z - center.z);
                 float t = 1f - Mathf.Clamp01((outDir.magnitude - 0.35f) / 0.15f);   // 소매(팔)는 움직이지 않게
                 if (t <= 0f) continue;
                 outDir = outDir.sqrMagnitude > 1e-8f ? outDir.normalized : Vector3.zero;
-                var dWorld = Vector3.up * (up * t) + outDir * (0.01f * t);
+                // [v7.7] 앞으로 걷어 올린 느낌: 접힌 천을 몸 앞쪽으로 들어 줌 (올림 비율만큼)
+                float fwdPush = e.forwardCm / 100f * fold * (colLift / Mathf.Max(lift, 1e-4f)) * Mathf.Clamp01(zf / 0.05f + 0.5f);
+                var dWorld = Vector3.up * (up * t) + outDir * (0.01f * t) + fwd * (fwdPush * t);
                 deltas[i] = toWorld[i].inverse.MultiplyVector(dWorld);
                 moved++;
             }
@@ -1258,13 +1289,13 @@ namespace AvatarTools.PopToggle
             if (e.extras.Count == 0 && !e.extrasSearched) { e.extras.AddRange(FindCompanionMeshes(smr)); e.extrasSearched = true; }
 
             if (e.originalMesh == null && !smr.sharedMesh.name.EndsWith("_PT")) e.originalMesh = smr.sharedMesh;   // [v7.4] 되돌리기용
-            ApplyHemLift(smr, world, toWorld, bottom, lift, roll, center, out int moved);
+            ApplyHemLift(e, smr, world, toWorld, bottom, lift, roll, center, out int moved);
             var extraNames = new List<string>();
             foreach (var x in e.extras)
             {
                 if (x == null || x == smr || x.sharedMesh == null || (avatar != null && !x.transform.IsChildOf(avatar.transform))) continue;
                 if (!SampleMesh(x, out var xw, out var xt)) continue;
-                ApplyHemLift(x, xw, xt, bottom, lift, roll, center, out int xm);
+                ApplyHemLift(e, x, xw, xt, bottom, lift, roll, center, out int xm);
                 extraNames.Add($"{x.name}({xm})");
             }
             AssetDatabase.SaveAssets();
