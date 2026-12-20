@@ -1,5 +1,5 @@
 // =====================================================================================
-//  Pop Toggle Generator  v7.8  (VRChat Avatar / Unity Editor Tool)
+//  Pop Toggle Generator  v7.9  (VRChat Avatar / Unity Editor Tool)
 // -------------------------------------------------------------------------------------
 //  배치 : 반드시 "Editor" 폴더 안.  예) Assets/AvatarTools/PopToggle/Editor/PopToggleGeneratorWindow.cs
 //  메뉴 : Tools > Avatar Pop Toggle Generator
@@ -29,6 +29,7 @@
 //          (공통 상위 오브젝트는 계속 켬. 어느 버전을 보일지는 기존 기믹이 결정)
 //  8. (7.7) 걷어 올림 모양: 일자 / 가운데 아치(폭 조절), 앞쪽만, 앞으로 걷히는 정도
 //  9. (7.8) 앞/좌우 방향을 아바타 루트 회전 대신 Humanoid 다리 본으로 계산 (한쪽 절반만 올라가던 문제 수정)
+// 10. (7.9) 다른 버전 감지 확장: 본이 따로여도 같은 상위 오브젝트 아래 나란히 있는 메쉬(uped/downed)는 강제로 켜지 않음
 //  6. (7.5) "같이 올릴 메쉬 (단추 등)": 상의와 따로 된 메쉬도 같은 밑단선으로 함께 접어 올림 (자동 찾기: 상의 하위 + 이름에 button/단추)
 //          켜져 있는 다른 셰이프키를 반영한 실제 모습 기준으로 계산
 //  3. (7.2) "씬에서 미리보기" 토글: 켜면 씬의 메쉬에 '벗었을 때 값'을 바로 적용해 모양 확인
@@ -527,7 +528,7 @@ namespace AvatarTools.PopToggle
             EnsureStyles();
             scroll = EditorGUILayout.BeginScrollView(scroll);
 
-            EditorGUILayout.LabelField("Pop Toggle Generator  v7.8", titleStyle);   // [v7]
+            EditorGUILayout.LabelField("Pop Toggle Generator  v7.9", titleStyle);   // [v7]
             EditorGUILayout.Space(2);
 
             // =============== [v6] 기본 설정 ===============
@@ -2072,9 +2073,22 @@ namespace AvatarTools.PopToggle
             {
                 if (r == bodyInfo.renderer || r == body || r.sharedMesh == null) continue;
                 if (clothing != null && (r.transform == clothing || r.transform.IsChildOf(clothing))) continue;
-                if (r.bones != null && r.bones.Any(b => b != null && popBones.Contains(b))) result.Add(r);
+                if (r.bones != null && r.bones.Any(b => b != null && popBones.Contains(b))) { result.Add(r); continue; }
+                // [v7.9] 본이 따로여도, 같은 상위 오브젝트 아래 나란히 있는 메쉬(예: uped / downed 를 메뉴 토글로 전환)는 다른 버전으로 봄
+                //        (상위가 아바타 루트나 Humanoid 본이면 제외 → 일반 의상 메쉬를 잘못 잡지 않음)
+                if (SharesVariantParent(bodyInfo.renderer.transform, r.transform, root)) result.Add(r);
             }
             return result;
+        }
+
+        /// <summary>[v7.9] a와 b가 아바타 루트/Humanoid 본이 아닌 같은 상위 오브젝트(2단계 이내) 아래에 있는지</summary>
+        private bool SharesVariantParent(Transform a, Transform b, Transform root)
+        {
+            var humanoid = GetHumanoidBones(out _);
+            var p = a.parent;
+            for (int depth = 0; depth < 2 && p != null && p != root && !humanoid.Contains(p); depth++, p = p.parent)
+                if (b.IsChildOf(p)) return true;
+            return false;
         }
 
         private Ctx BuildContext()
