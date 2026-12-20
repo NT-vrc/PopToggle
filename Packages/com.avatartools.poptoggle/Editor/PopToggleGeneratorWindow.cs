@@ -1,5 +1,5 @@
 // =====================================================================================
-//  Pop Toggle Generator  v7  (VRChat Avatar / Unity Editor Tool)
+//  Pop Toggle Generator  v7.1  (VRChat Avatar / Unity Editor Tool)
 // -------------------------------------------------------------------------------------
 //  배치 : 반드시 "Editor" 폴더 안.  예) Assets/AvatarTools/PopToggle/Editor/PopToggleGeneratorWindow.cs
 //  메뉴 : Tools > Avatar Pop Toggle Generator
@@ -17,6 +17,10 @@
 //       Off = 벗었을 때 값, Pull = 당긴 양만큼 비례
 //     · 목록이 비어 있으면 생성물은 v6와 완전히 같음
 //     · 주의: 같은 셰이프키를 다른 토글도 제어하면 이 툴의 Cloth 레이어가 덮어쓸 수 있음
+//  2. (7.1) 셰이프키가 없는 상의용 "걷어 올림 셰이프키 자동 생성" 버튼
+//     · 지금 씬 자세 기준으로 메쉬의 가장 낮은 부분(밑단)부터 '범위' 높이까지를 위로 걷어 올리는 키(PT_HemLift) 생성
+//     · 원본 FBX는 그대로 두고, 복사한 메쉬 에셋(출력 폴더/Meshes)에 키를 넣어 Renderer에 연결 (Ctrl+Z로 되돌리기 가능)
+//     · 다시 누르면 같은 에셋의 PT_HemLift만 새로 만듦 (다른 셰이프키는 유지)
 //
 // =====================================================================================
 //  v6 UI/UX 개선 (v5 대비) — 코드 안에서는 [v6] 주석으로 표시
@@ -262,7 +266,11 @@ namespace AvatarTools.PopToggle
             public string shape = "";
             public float onValue = 100f;    // 벗었을 때 (메인 토글 ON)
             public float offValue = 0f;     // 입었을 때 (메인 토글 OFF)
+            public float liftCm = 6f;       // [v7.1] 자동 생성: 걷어 올릴 높이
+            public float bandCm = 15f;      // [v7.1] 자동 생성: 밑단에서 위로 영향 범위
+            public bool showGen = false;    // [v7.1] UI 접힘 상태
         }
+        private const string HemLiftShape = "PT_HemLift";   // [v7.1]
         [SerializeField] private List<ShapeSyncEntry> shapeSyncs = new List<ShapeSyncEntry>();
 
         // ---- 출력 ----
@@ -439,7 +447,7 @@ namespace AvatarTools.PopToggle
             EnsureStyles();
             scroll = EditorGUILayout.BeginScrollView(scroll);
 
-            EditorGUILayout.LabelField("Pop Toggle Generator  v7", titleStyle);   // [v7]
+            EditorGUILayout.LabelField("Pop Toggle Generator  v7.1", titleStyle);   // [v7]
             EditorGUILayout.Space(2);
 
             // =============== [v6] 기본 설정 ===============
@@ -918,11 +926,26 @@ namespace AvatarTools.PopToggle
                         if (e.renderer == null) continue;
                         if (avatar != null && !e.renderer.transform.IsChildOf(avatar.transform))
                             EditorGUILayout.HelpBox("아바타 하위의 메쉬가 아니라서 생성 시 건너뜁니다.", MessageType.Warning);
-                        if (e.renderer.sharedMesh == null || e.renderer.sharedMesh.blendShapeCount == 0)
+                        // [v7.1] 셰이프키 자동 생성
+                        bool noShapes = e.renderer.sharedMesh == null || e.renderer.sharedMesh.blendShapeCount == 0;
+                        if (noShapes) e.showGen = true;
+                        e.showGen = EditorGUILayout.Foldout(e.showGen, "걷어 올림 셰이프키 자동 생성" + (noShapes ? " (셰이프키 없음)" : ""), true);
+                        if (e.showGen)
                         {
-                            EditorGUILayout.HelpBox("이 메쉬에는 셰이프키가 없습니다.", MessageType.Warning);
-                            continue;
+                            using (new EditorGUI.IndentLevelScope())
+                            {
+                                e.liftCm = EditorGUILayout.Slider(new GUIContent("올릴 높이 (cm)", "밑단이 올라가는 양"), e.liftCm, 1f, 30f);
+                                e.bandCm = EditorGUILayout.Slider(new GUIContent("영향 범위 (cm)", "밑단에서 이 높이까지만 움직임. 위쪽은 그대로"), e.bandCm, 3f, 50f);
+                                if (e.liftCm > e.bandCm * 0.9f) e.liftCm = e.bandCm * 0.9f;
+                                using (new EditorGUI.DisabledScope(e.renderer.sharedMesh == null || avatar == null))
+                                    if (GUILayout.Button(new GUIContent("셰이프키 만들기", "원본 FBX는 그대로 두고 복사한 메쉬에 PT_HemLift 키를 만듭니다")))
+                                    {
+                                        if (CreateHemLiftShape(e)) { e.shape = HemLiftShape; e.onValue = 100f; e.offValue = 0f; }
+                                        GUIUtility.ExitGUI();
+                                    }
+                            }
                         }
+                        if (e.renderer.sharedMesh == null || e.renderer.sharedMesh.blendShapeCount == 0) continue;
                         EditorGUI.BeginChangeCheck();
                         e.shape = BlendShapePopup("셰이프키", e.renderer, e.shape);
                         if (EditorGUI.EndChangeCheck() && !string.IsNullOrEmpty(e.shape))
@@ -939,6 +962,122 @@ namespace AvatarTools.PopToggle
                 if (shapeSyncs.Count > 0)
                     EditorGUILayout.HelpBox("같은 셰이프키를 다른 토글도 움직이면 이 설정이 그 값을 덮어쓸 수 있습니다.", MessageType.None);
             }
+        }
+
+        /// <summary>
+        /// [v7.1] 상의 밑단 걷어 올림 셰이프키 생성.
+        ///  현재 씬 자세에서 각 버텍스의 월드 위치를 스키닝 행렬로 계산 → 가장 낮은 높이(밑단)부터 bandCm까지
+        ///  위로(최대 liftCm) + 바깥으로 살짝 밀어 올리는 델타를 만들고, 메쉬 공간으로 되돌려 블렌드셰이프에 저장.
+        /// </summary>
+        private bool CreateHemLiftShape(ShapeSyncEntry e)
+        {
+            var smr = e.renderer;
+            var src = smr.sharedMesh;
+            Vector3[] verts;
+            try { verts = src.vertices; }
+            catch (Exception ex)
+            {
+                EditorUtility.DisplayDialog("Pop Toggle", "메쉬 정점을 읽을 수 없습니다. FBX 설정에서 Read/Write를 켜고 다시 시도하세요.\n" + ex.Message, "확인");
+                return false;
+            }
+            int n = verts.Length;
+            if (n == 0) return false;
+
+            // 메쉬 공간 → 월드 행렬 (버텍스별, 스키닝)
+            var bones = smr.bones;
+            var binds = src.bindposes;
+            var bw = src.boneWeights;
+            bool skinned = bones != null && bones.Length > 0 && binds != null && binds.Length == bones.Length && bw != null && bw.Length == n;
+            Matrix4x4[] boneMats = null;
+            if (skinned)
+            {
+                boneMats = new Matrix4x4[bones.Length];
+                for (int i = 0; i < bones.Length; i++)
+                    boneMats[i] = bones[i] != null ? bones[i].localToWorldMatrix * binds[i] : smr.transform.localToWorldMatrix;
+            }
+            Matrix4x4 Add(Matrix4x4 a, Matrix4x4 b, float wt)
+            {
+                for (int k = 0; k < 16; k++) a[k] += b[k] * wt;
+                return a;
+            }
+            var toWorld = new Matrix4x4[n];
+            var world = new Vector3[n];
+            for (int i = 0; i < n; i++)
+            {
+                Matrix4x4 m;
+                if (skinned)
+                {
+                    var w = bw[i];
+                    m = new Matrix4x4();
+                    if (w.weight0 > 0) m = Add(m, boneMats[w.boneIndex0], w.weight0);
+                    if (w.weight1 > 0) m = Add(m, boneMats[w.boneIndex1], w.weight1);
+                    if (w.weight2 > 0) m = Add(m, boneMats[w.boneIndex2], w.weight2);
+                    if (w.weight3 > 0) m = Add(m, boneMats[w.boneIndex3], w.weight3);
+                    if (w.weight0 + w.weight1 + w.weight2 + w.weight3 <= 0f) m = smr.transform.localToWorldMatrix;
+                }
+                else m = smr.transform.localToWorldMatrix;
+                toWorld[i] = m;
+                world[i] = m.MultiplyPoint3x4(verts[i]);
+            }
+
+            // 밑단 기준 높이와 몸 중심축 (Hips 있으면 Hips, 없으면 메쉬 중심)
+            float bottom = world.Min(v => v.y);
+            float band = e.bandCm / 100f, lift = Mathf.Min(e.liftCm, e.bandCm * 0.9f) / 100f;
+            GetHumanoidBones(out var hips);
+            Vector3 center = hips != null ? hips.position : world.Aggregate(Vector3.zero, (a, v) => a + v) / n;
+
+            var deltas = new Vector3[n];
+            int moved = 0;
+            for (int i = 0; i < n; i++)
+            {
+                float h = world[i].y - bottom;
+                if (h >= band) continue;
+                float t = 1f - h / band;
+                t = t * t * (3f - 2f * t);   // smoothstep
+                var outDir = new Vector3(world[i].x - center.x, 0f, world[i].z - center.z);
+                outDir = outDir.sqrMagnitude > 1e-8f ? outDir.normalized : Vector3.zero;
+                var dWorld = Vector3.up * (lift * t) + outDir * (lift * 0.25f * t);
+                deltas[i] = toWorld[i].inverse.MultiplyVector(dWorld);
+                moved++;
+            }
+            if (moved == 0) { EditorUtility.DisplayDialog("Pop Toggle", "움직일 정점을 찾지 못했습니다.", "확인"); return false; }
+
+            // 복사본 메쉬: 기존 셰이프키는 유지, PT_HemLift만 새로
+            var mesh = Object.Instantiate(src);
+            mesh.name = src.name.EndsWith("_PT") ? src.name : src.name + "_PT";
+            mesh.ClearBlendShapes();
+            var dv = new Vector3[n]; var dn = new Vector3[n]; var dt = new Vector3[n];
+            for (int si = 0; si < src.blendShapeCount; si++)
+            {
+                string name = src.GetBlendShapeName(si);
+                if (name == HemLiftShape) continue;
+                for (int f = 0; f < src.GetBlendShapeFrameCount(si); f++)
+                {
+                    src.GetBlendShapeFrameVertices(si, f, dv, dn, dt);
+                    mesh.AddBlendShapeFrame(name, src.GetBlendShapeFrameWeight(si, f), dv, dn, dt);
+                }
+            }
+            mesh.AddBlendShapeFrame(HemLiftShape, 100f, deltas, null, null);
+
+            string folder = EnsureFolder($"{outputRoot.TrimEnd('/')}/Meshes");
+            string path = $"{folder}/{Sanitize(avatar.name)}_{Sanitize(smr.name)}_PT.asset";
+            var saved = SaveAsset(mesh, path);
+            AssetDatabase.SaveAssets();
+
+            // Renderer에 연결 (기존 셰이프키 값은 이름으로 다시 맞춤)
+            var oldWeights = new Dictionary<string, float>();
+            for (int si = 0; si < src.blendShapeCount; si++) oldWeights[src.GetBlendShapeName(si)] = smr.GetBlendShapeWeight(si);
+            Undo.RecordObject(smr, "PopToggle HemLift");
+            smr.sharedMesh = saved;
+            for (int si = 0; si < saved.blendShapeCount; si++)
+            {
+                string name = saved.GetBlendShapeName(si);
+                smr.SetBlendShapeWeight(si, name != HemLiftShape && oldWeights.TryGetValue(name, out var w0) ? w0 : 0f);
+            }
+            EditorUtility.SetDirty(smr);
+            Debug.Log($"[PopToggle] '{smr.name}'에 {HemLiftShape} 생성 (정점 {moved}개, 올림 {lift * 100f:0.#}cm, 범위 {band * 100f:0.#}cm) → {path}", saved);
+            EditorUtility.DisplayDialog("Pop Toggle", $"'{smr.name}'에 {HemLiftShape} 셰이프키를 만들었습니다.\nInspector에서 값을 100으로 올려 모양을 확인해 보세요. 마음에 안 들면 높이/범위를 바꿔 다시 누르면 됩니다.\n(원래 메쉬로 되돌리기: Ctrl+Z)", "확인");
+            return true;
         }
 
         private void DrawAdvancedOutput()
