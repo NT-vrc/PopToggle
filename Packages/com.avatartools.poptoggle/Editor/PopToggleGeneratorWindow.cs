@@ -1,5 +1,5 @@
 // =====================================================================================
-//  Pop Toggle Generator  v7.1  (VRChat Avatar / Unity Editor Tool)
+//  Pop Toggle Generator  v7.2  (VRChat Avatar / Unity Editor Tool)
 // -------------------------------------------------------------------------------------
 //  배치 : 반드시 "Editor" 폴더 안.  예) Assets/AvatarTools/PopToggle/Editor/PopToggleGeneratorWindow.cs
 //  메뉴 : Tools > Avatar Pop Toggle Generator
@@ -21,6 +21,9 @@
 //     · 지금 씬 자세 기준으로 메쉬의 가장 낮은 부분(밑단)부터 '범위' 높이까지를 위로 걷어 올리는 키(PT_HemLift) 생성
 //     · 원본 FBX는 그대로 두고, 복사한 메쉬 에셋(출력 폴더/Meshes)에 키를 넣어 Renderer에 연결 (Ctrl+Z로 되돌리기 가능)
 //     · 다시 누르면 같은 에셋의 PT_HemLift만 새로 만듦 (다른 셰이프키는 유지)
+//  3. (7.2) "씬에서 미리보기" 토글: 켜면 씬의 메쉬에 '벗었을 때 값'을 바로 적용해 모양 확인
+//     · 미리보기 중 올릴 높이/범위를 바꾸면 마우스를 놓을 때 PT_HemLift를 자동으로 다시 만듦
+//     · 미리보기를 끄거나, 생성 버튼을 누르거나, 창을 닫으면 원래 값으로 되돌림
 //
 // =====================================================================================
 //  v6 UI/UX 개선 (v5 대비) — 코드 안에서는 [v6] 주석으로 표시
@@ -269,6 +272,10 @@ namespace AvatarTools.PopToggle
             public float liftCm = 6f;       // [v7.1] 자동 생성: 걷어 올릴 높이
             public float bandCm = 15f;      // [v7.1] 자동 생성: 밑단에서 위로 영향 범위
             public bool showGen = false;    // [v7.1] UI 접힘 상태
+            [NonSerialized] public bool preview;          // [v7.2] 씬 미리보기 중
+            [NonSerialized] public float previewRestore;  // [v7.2] 미리보기 전 값
+            [NonSerialized] public string previewShape;   // [v7.2] 미리보기 중인 셰이프키
+            [NonSerialized] public bool regenPending;     // [v7.2] 슬라이더 놓으면 다시 만들기
         }
         private const string HemLiftShape = "PT_HemLift";   // [v7.1]
         [SerializeField] private List<ShapeSyncEntry> shapeSyncs = new List<ShapeSyncEntry>();
@@ -302,6 +309,49 @@ namespace AvatarTools.PopToggle
         private void OnEnable()
         {
             if (avatar == null) TryPickAvatar();
+        }
+
+        private void OnDisable() => StopAllPreviews();   // [v7.2] 창을 닫으면 미리보기 값 되돌림
+
+        // ---- [v7.2] 씬 미리보기 ----
+        private static int ShapeIndex(SkinnedMeshRenderer r, string shape)
+            => r != null && r.sharedMesh != null && !string.IsNullOrEmpty(shape) ? r.sharedMesh.GetBlendShapeIndex(shape) : -1;
+
+        private void StartPreview(ShapeSyncEntry e)
+        {
+            int i = ShapeIndex(e.renderer, e.shape);
+            if (i < 0) { e.preview = false; return; }
+            e.previewRestore = e.renderer.GetBlendShapeWeight(i);
+            e.previewShape = e.shape;
+            e.preview = true;
+            ApplyPreview(e);
+        }
+
+        private void ApplyPreview(ShapeSyncEntry e)
+        {
+            if (!e.preview) return;
+            if (e.shape != e.previewShape) { StopPreview(e); StartPreview(e); return; }
+            int i = ShapeIndex(e.renderer, e.shape);
+            if (i < 0) { e.preview = false; return; }
+            if (!Mathf.Approximately(e.renderer.GetBlendShapeWeight(i), e.onValue))
+            {
+                e.renderer.SetBlendShapeWeight(i, e.onValue);
+                SceneView.RepaintAll();
+            }
+        }
+
+        private void StopPreview(ShapeSyncEntry e)
+        {
+            if (!e.preview) return;
+            e.preview = false;
+            int i = ShapeIndex(e.renderer, e.previewShape);
+            if (i >= 0) { e.renderer.SetBlendShapeWeight(i, e.previewRestore); SceneView.RepaintAll(); }
+        }
+
+        private void StopAllPreviews()
+        {
+            if (shapeSyncs == null) return;
+            foreach (var e in shapeSyncs) if (e != null) StopPreview(e);
         }
 
         private void OnSelectionChange()
@@ -447,7 +497,7 @@ namespace AvatarTools.PopToggle
             EnsureStyles();
             scroll = EditorGUILayout.BeginScrollView(scroll);
 
-            EditorGUILayout.LabelField("Pop Toggle Generator  v7.1", titleStyle);   // [v7]
+            EditorGUILayout.LabelField("Pop Toggle Generator  v7.2", titleStyle);   // [v7]
             EditorGUILayout.Space(2);
 
             // =============== [v6] 기본 설정 ===============
@@ -934,13 +984,24 @@ namespace AvatarTools.PopToggle
                         {
                             using (new EditorGUI.IndentLevelScope())
                             {
+                                EditorGUI.BeginChangeCheck();
                                 e.liftCm = EditorGUILayout.Slider(new GUIContent("올릴 높이 (cm)", "밑단이 올라가는 양"), e.liftCm, 1f, 30f);
                                 e.bandCm = EditorGUILayout.Slider(new GUIContent("영향 범위 (cm)", "밑단에서 이 높이까지만 움직임. 위쪽은 그대로"), e.bandCm, 3f, 50f);
                                 if (e.liftCm > e.bandCm * 0.9f) e.liftCm = e.bandCm * 0.9f;
+                                // [v7.2] 미리보기 중이면 슬라이더를 놓을 때 다시 만들기
+                                if (EditorGUI.EndChangeCheck() && e.preview && e.shape == HemLiftShape) e.regenPending = true;
+                                if (e.regenPending && GUIUtility.hotControl == 0)
+                                {
+                                    e.regenPending = false;
+                                    StopPreview(e);
+                                    if (CreateHemLiftShape(e, quiet: true)) StartPreview(e);
+                                    GUIUtility.ExitGUI();
+                                }
                                 using (new EditorGUI.DisabledScope(e.renderer.sharedMesh == null || avatar == null))
                                     if (GUILayout.Button(new GUIContent("셰이프키 만들기", "원본 FBX는 그대로 두고 복사한 메쉬에 PT_HemLift 키를 만듭니다")))
                                     {
-                                        if (CreateHemLiftShape(e)) { e.shape = HemLiftShape; e.onValue = 100f; e.offValue = 0f; }
+                                        StopPreview(e);   // [v7.2]
+                                        if (CreateHemLiftShape(e)) { e.shape = HemLiftShape; e.onValue = 100f; e.offValue = 0f; StartPreview(e); }   // [v7.2] 만든 뒤 바로 미리보기
                                         GUIUtility.ExitGUI();
                                     }
                             }
@@ -955,9 +1016,14 @@ namespace AvatarTools.PopToggle
                         }
                         e.onValue = EditorGUILayout.Slider("벗었을 때 값", e.onValue, 0f, 100f);
                         e.offValue = EditorGUILayout.Slider("입었을 때 값", e.offValue, 0f, 100f);
+                        // [v7.2] 씬 미리보기
+                        bool pv = EditorGUILayout.Toggle(new GUIContent("씬에서 미리보기", "켜면 씬에서 벗었을 때 모양을 보여 줍니다. 끄면 원래 값으로 돌아갑니다."), e.preview);
+                        if (pv && !e.preview) StartPreview(e);
+                        else if (!pv && e.preview) StopPreview(e);
+                        else ApplyPreview(e);
                     }
                 }
-                if (remove >= 0) shapeSyncs.RemoveAt(remove);
+                if (remove >= 0) { StopPreview(shapeSyncs[remove]); shapeSyncs.RemoveAt(remove); }   // [v7.2]
                 if (GUILayout.Button("+ 메쉬 추가")) shapeSyncs.Add(new ShapeSyncEntry());
                 if (shapeSyncs.Count > 0)
                     EditorGUILayout.HelpBox("같은 셰이프키를 다른 토글도 움직이면 이 설정이 그 값을 덮어쓸 수 있습니다.", MessageType.None);
@@ -969,7 +1035,7 @@ namespace AvatarTools.PopToggle
         ///  현재 씬 자세에서 각 버텍스의 월드 위치를 스키닝 행렬로 계산 → 가장 낮은 높이(밑단)부터 bandCm까지
         ///  위로(최대 liftCm) + 바깥으로 살짝 밀어 올리는 델타를 만들고, 메쉬 공간으로 되돌려 블렌드셰이프에 저장.
         /// </summary>
-        private bool CreateHemLiftShape(ShapeSyncEntry e)
+        private bool CreateHemLiftShape(ShapeSyncEntry e, bool quiet = false)   // [v7.2] quiet: 미리보기 자동 재생성 시 대화상자 생략
         {
             var smr = e.renderer;
             var src = smr.sharedMesh;
@@ -1076,7 +1142,7 @@ namespace AvatarTools.PopToggle
             }
             EditorUtility.SetDirty(smr);
             Debug.Log($"[PopToggle] '{smr.name}'에 {HemLiftShape} 생성 (정점 {moved}개, 올림 {lift * 100f:0.#}cm, 범위 {band * 100f:0.#}cm) → {path}", saved);
-            EditorUtility.DisplayDialog("Pop Toggle", $"'{smr.name}'에 {HemLiftShape} 셰이프키를 만들었습니다.\nInspector에서 값을 100으로 올려 모양을 확인해 보세요. 마음에 안 들면 높이/범위를 바꿔 다시 누르면 됩니다.\n(원래 메쉬로 되돌리기: Ctrl+Z)", "확인");
+            if (!quiet) EditorUtility.DisplayDialog("Pop Toggle", $"'{smr.name}'에 {HemLiftShape} 셰이프키를 만들었습니다.\n씬에 미리보기로 바로 보여 드립니다. 마음에 안 들면 높이/범위 슬라이더를 움직여 보세요 (놓으면 다시 만들어짐).\n(원래 메쉬로 되돌리기: Ctrl+Z)", "확인");
             return true;
         }
 
@@ -1631,6 +1697,7 @@ namespace AvatarTools.PopToggle
 
         private void Generate()
         {
+            StopAllPreviews();   // [v7.2] 미리보기 값이 씬 기본값으로 남지 않게
             RefreshResolve();
             if (!CanGenerate(out var reason)) { Debug.LogWarning("[PopToggle] " + reason); SetResultFailure("생성할 수 없습니다", reason); return; }   // [v6] 창에도 표시
 
