@@ -1,5 +1,5 @@
 // =====================================================================================
-//  Pop Toggle Generator  v7.10  (VRChat Avatar / Unity Editor Tool)
+//  Pop Toggle Generator  v7.11  (VRChat Avatar / Unity Editor Tool)
 // -------------------------------------------------------------------------------------
 //  배치 : 반드시 "Editor" 폴더 안.  예) Assets/AvatarTools/PopToggle/Editor/PopToggleGeneratorWindow.cs
 //  메뉴 : Tools > Avatar Pop Toggle Generator
@@ -31,6 +31,7 @@
 //  9. (7.8) 앞/좌우 방향을 아바타 루트 회전 대신 Humanoid 다리 본으로 계산 (한쪽 절반만 올라가던 문제 수정)
 // 10. (7.9) 다른 버전 감지 확장: 본이 따로여도 같은 상위 오브젝트 아래 나란히 있는 메쉬(uped/downed)는 강제로 켜지 않음
 // 11. (7.10) 이름 짝(uped↔downed 등) 자동 감지 + 직접 지정 목록.
+// 12. (7.11) 원래 기믹의 버전 전환 토글(예: 작은 버전)을 자동으로 찾아, 벗은 동안에도 그 토글대로 보일 쪽을 바꿈
 // 11b. (7.10) 다른 버전이 있으면 기본으로 "벗은 동안 다른 버전 숨김": 지정한 메쉬만 켜고 나머지 버전은 꺼서 하나만 보이게
 //  6. (7.5) "같이 올릴 메쉬 (단추 등)": 상의와 따로 된 메쉬도 같은 밑단선으로 함께 접어 올림 (자동 찾기: 상의 하위 + 이름에 button/단추)
 //          켜져 있는 다른 셰이프키를 반영한 실제 모습 기준으로 계산
@@ -203,6 +204,9 @@ namespace AvatarTools.PopToggle
         [SerializeField] private bool forceVisibleWhileRevealed = true; // [v5] 벗은 동안 메쉬를 강제로 표시
         [SerializeField] private bool hideOtherVariants = true;         // [v7.10] 다른 버전(uped/downed 등)은 벗은 동안 끔
         [SerializeField] private List<Transform> manualVariants = new List<Transform>();   // [v7.10] 직접 지정한 다른 버전 오브젝트
+        [SerializeField] private bool followVariantToggle = true;       // [v7.11] 벗은 동안에도 원래 기믹의 버전 전환 토글을 따라감
+        [SerializeField] private string variantParamOverride = "";      // [v7.11] 직접 지정한 전환 파라미터 (비우면 자동 감지)
+        [SerializeField] private Transform variantAltOverride;          // [v7.11] 그 파라미터가 켜졌을 때 보일 쪽 (비우면 자동 감지)
         [SerializeField] private Transform clothing;
         [SerializeField] private string clothBlendShape = "";
         [SerializeField] private Transform clothingSlideTarget;
@@ -532,7 +536,7 @@ namespace AvatarTools.PopToggle
             EnsureStyles();
             scroll = EditorGUILayout.BeginScrollView(scroll);
 
-            EditorGUILayout.LabelField("Pop Toggle Generator  v7.10", titleStyle);   // [v7]
+            EditorGUILayout.LabelField("Pop Toggle Generator  v7.11", titleStyle);   // [v7]
             EditorGUILayout.Space(2);
 
             // =============== [v6] 기본 설정 ===============
@@ -833,6 +837,10 @@ namespace AvatarTools.PopToggle
             lastResultLines.Add($"바지 퇴장: {ctx.slideMode}" + (ctx.slideMode == SlideMode.BlendShape ? $" ('{ctx.blendShape}')" : ""));
             lastResultLines.Add("사운드: " + (SoundActive ? soundClip.name : useSound ? "클립 없음 → 건너뜀" : "사용 안 함"));
             lastResultLines.Add("잡아내리기: " + (buildGrab ? "생성" : "사용 안 함"));
+            if (ctx.variantHidePaths.Count > 0)   // [v7.11]
+                lastResultLines.Add(ctx.alt != null
+                    ? $"다른 버전: 원래 기믹 전환 따라감 ('{ctx.alt.param}' → {ctx.alt.altObject.name}, {ctx.alt.source})"
+                    : $"다른 버전: 벗은 동안 숨김 ({string.Join(", ", ctx.variantHidePaths.Select(x => x.Split('/').Last()))}) · 전환 토글은 못 찾음");
             if (ctx.shapeSyncs.Count > 0)   // [v7]
                 lastResultLines.Add("같이 조절할 셰이프키: " + string.Join(", ", ctx.shapeSyncs.Select(x => $"{x.path.Split('/').Last()}.{x.shape} ({x.off:0}→{x.on:0})")));
             lastResultLines.Add(usedMA ? "통합: Modular Avatar (비파괴)" : "통합: 직접 등록 → FX 레이어 수동 병합 필요 (Console 참고)");
@@ -1452,6 +1460,16 @@ namespace AvatarTools.PopToggle
                 EditorGUILayout.HelpBox((names.Count > 0 ? $"다른 버전 감지: {string.Join(", ", names)}" : "다른 버전 없음 (uped/downed처럼 두 개가 같이 보이면 아래에 직접 넣으세요)") +
                                         $"\n등장할 때 보일 쪽: {bodyInfo.renderer.name}", names.Count > 0 ? MessageType.Info : MessageType.None);
                 hideOtherVariants = EditorGUILayout.Toggle(new GUIContent("벗은 동안 다른 버전 숨김 (권장)", "켜면 등장할 때 지정한 메쉬만 보이고 다른 버전은 꺼집니다. 다시 입으면 원래 메뉴 상태로 돌아갑니다"), hideOtherVariants);
+                // [v7.11] 원래 기믹의 버전 전환 따라가기
+                using (new EditorGUI.DisabledScope(!hideOtherVariants))
+                {
+                    followVariantToggle = EditorGUILayout.Toggle(new GUIContent("원래 기믹 전환 따라가기", "벗은 동안에도 원래 메뉴 토글(예: 작은 버전)로 보일 쪽을 바꿀 수 있게 합니다. 전환 파라미터는 자동으로 찾습니다"), followVariantToggle);
+                    if (followVariantToggle)
+                    {
+                        variantParamOverride = EditorGUILayout.TextField(new GUIContent("    전환 파라미터 (선택)", "자동으로 못 찾을 때만: 원래 기믹의 Bool 파라미터 이름. 켜졌을 때 아래 오브젝트가 보입니다"), variantParamOverride);
+                        variantAltOverride = (Transform)EditorGUILayout.ObjectField(new GUIContent("    켜졌을 때 보일 쪽 (선택)", "비우면 자동"), variantAltOverride, typeof(Transform), true);
+                    }
+                }
                 if (manualVariants == null) manualVariants = new List<Transform>();
                 int rm = -1;
                 for (int i = 0; i < manualVariants.Count; i++)
@@ -1999,6 +2017,11 @@ namespace AvatarTools.PopToggle
                 if (ctx.bodyRendererPath != null && (forceVisibleWhileRevealed || ctx.hideRenderer))
                 {
                     clips.visShow = forceVisibleWhileRevealed ? Save(BuildVisShow(ctx), "Vis_Show") : null;
+                    if (clips.visShow != null && ctx.alt != null)   // [v7.11]
+                    {
+                        clips.visShowAlt = Save(BuildVisShowAlt(ctx), "Vis_ShowAlt");
+                        clips.alt = ctx.alt;
+                    }
                     clips.visHide = ctx.hideRenderer ? Save(BuildVisHide(ctx), "Vis_Hide") : null;
                 }
 
@@ -2066,6 +2089,8 @@ namespace AvatarTools.PopToggle
             public List<string> pbPaths = new List<string>();
             public List<string> visActivePaths = new List<string>();       // [v5] 등장 시 Active = 1로 만들 오브젝트들
             public List<string> variantHidePaths = new List<string>();     // [v7.10] 벗은 동안 끌 다른 버전 오브젝트
+            public VariantToggle alt;                                      // [v7.11] 원래 기믹의 버전 전환 (없으면 null)
+            public string altShowPath, chosenOwnPath;                      // [v7.11] 전환 시 켤 쪽 / 끌 쪽(지정한 메쉬)
             public bool respectVariants;                                   // [v7.10] true면 다른 버전 전환을 기존 기믹에 맡김
             public List<string> variantNames = new List<string>();         // [v7.6] 같은 본을 쓰는 다른 버전 메쉬 (있으면 Renderer/자기 오브젝트 강제 표시 안 함)
             public GameObject sfx;
@@ -2081,6 +2106,101 @@ namespace AvatarTools.PopToggle
             public AnimationClip bodyHidden, bodyPop;                         // [v4] BodyPart 전용
             public AnimationClip jiggleOff, sfxOff, sfxPlay;
             public AnimationClip visShow, visHide;                            // [v5] 가시성 레이어
+            public AnimationClip visShowAlt;                                  // [v7.11] 원래 기믹이 다른 버전을 고른 동안
+            public VariantToggle alt;                                         // [v7.11]
+        }
+
+        /// <summary>[v7.11] 원래 기믹의 버전 전환: 이 조건이면 altObject가 켜짐</summary>
+        private class VariantToggle
+        {
+            public string param;
+            public AnimatorControllerParameterType type;
+            public AnimatorConditionMode mode;
+            public float threshold;
+            public Transform altObject;
+            public string source;
+        }
+
+        private static AnimatorConditionMode Negate(AnimatorConditionMode m)
+        {
+            switch (m)
+            {
+                case AnimatorConditionMode.If: return AnimatorConditionMode.IfNot;
+                case AnimatorConditionMode.IfNot: return AnimatorConditionMode.If;
+                case AnimatorConditionMode.Equals: return AnimatorConditionMode.NotEqual;
+                case AnimatorConditionMode.NotEqual: return AnimatorConditionMode.Equals;
+                case AnimatorConditionMode.Greater: return AnimatorConditionMode.Less;
+                default: return AnimatorConditionMode.Greater;
+            }
+        }
+
+        private static IEnumerable<AnimatorState> AllStates(AnimatorStateMachine sm)
+        {
+            foreach (var cs in sm.states) yield return cs.state;
+            foreach (var sub in sm.stateMachines)
+                foreach (var st in AllStates(sub.stateMachine)) yield return st;
+        }
+
+        private static IEnumerable<AnimatorStateTransition> AllTransitions(AnimatorStateMachine sm)
+        {
+            foreach (var t in sm.anyStateTransitions) yield return t;
+            foreach (var st in AllStates(sm))
+                foreach (var t in st.transitions) yield return t;
+        }
+
+        /// <summary>
+        /// [v7.11] 다른 컨트롤러(아바타 FX, MA Merge Animator)에서 "다른 버전 오브젝트를 켜는 상태"와
+        ///  그 상태로 들어가는 전환 조건(Bool/Int 파라미터)을 찾음. 직접 지정값이 있으면 그것을 사용
+        /// </summary>
+        private VariantToggle DetectVariantToggle(Ctx c)
+        {
+            var candidates = c.variantHidePaths.Select(pth => c.root.Find(pth)).Where(t => t != null).ToList();
+            if (variantAltOverride != null && variantAltOverride.IsChildOf(c.root)) candidates = new List<Transform> { variantAltOverride };
+            if (candidates.Count == 0) return null;
+
+            if (!string.IsNullOrWhiteSpace(variantParamOverride))
+                return new VariantToggle { param = variantParamOverride.Trim(), type = AnimatorControllerParameterType.Bool, mode = AnimatorConditionMode.If, altObject = candidates[0], source = "직접 지정" };
+
+            foreach (var (owner, rc) in OtherControllers(null))
+            {
+                if (!(rc is AnimatorController ac)) continue;
+                if (ac.layers.Any(l => l.name.StartsWith(parameterName + "_"))) continue;   // 이 툴이 만든 컨트롤러는 제외
+                var ptypes = ac.parameters.ToDictionary(x => x.name, x => x.type);
+                foreach (var layer in ac.layers)
+                {
+                    if (layer.stateMachine == null) continue;
+                    foreach (var st in AllStates(layer.stateMachine))
+                    {
+                        if (!(st.motion is AnimationClip clip)) continue;
+                        Transform hit = null;
+                        foreach (var b in AnimationUtility.GetCurveBindings(clip))
+                        {
+                            if (b.type != typeof(GameObject) || b.propertyName != "m_IsActive") continue;
+                            var curve = AnimationUtility.GetEditorCurve(clip, b);
+                            if (curve == null || curve.length == 0 || curve.keys[0].value < 0.5f) continue;
+                            string last = b.path.Split('/').Last();
+                            hit = candidates.FirstOrDefault(t => PathOf(t, c.root) == b.path || t.name == last);
+                            if (hit != null) break;
+                        }
+                        if (hit == null) continue;
+                        foreach (var tr in AllTransitions(layer.stateMachine))
+                        {
+                            if (tr.destinationState != st) continue;
+                            foreach (var cond in tr.conditions)
+                            {
+                                if (!ptypes.TryGetValue(cond.parameter, out var ty)) continue;
+                                if (cond.parameter == P || cond.parameter == PIsLocal || cond.parameter.StartsWith(parameterName + "_")) continue;
+                                bool okMode = ty == AnimatorControllerParameterType.Bool ? (cond.mode == AnimatorConditionMode.If || cond.mode == AnimatorConditionMode.IfNot)
+                                            : ty == AnimatorControllerParameterType.Int ? (cond.mode == AnimatorConditionMode.Equals || cond.mode == AnimatorConditionMode.NotEqual)
+                                            : (cond.mode == AnimatorConditionMode.Greater || cond.mode == AnimatorConditionMode.Less);
+                                if (!okMode) continue;
+                                return new VariantToggle { param = cond.parameter, type = ty, mode = cond.mode, threshold = cond.threshold, altObject = hit, source = $"{owner} / {layer.name} / {st.name}" };
+                            }
+                        }
+                    }
+                }
+            }
+            return null;
         }
 
         /// <summary>
@@ -2190,6 +2310,18 @@ namespace AvatarTools.PopToggle
                         string mp = PathOf(mt, c.root);
                         if (!c.variantHidePaths.Contains(mp)) { c.variantHidePaths.Add(mp); c.variantNames.Add(mt.name); }
                     }
+                // [v7.11] 원래 기믹의 버전 전환 토글 찾기 → 벗은 동안에도 그 토글을 따라 보일 쪽을 바꿈
+                if (hideOtherVariants && followVariantToggle && c.variantHidePaths.Count > 0)
+                {
+                    c.alt = DetectVariantToggle(c);
+                    if (c.alt != null)
+                    {
+                        c.altShowPath = PathOf(c.alt.altObject, c.root);
+                        var own = bodyInfo.renderer.transform;
+                        while (own.parent != null && own.parent != c.root && !c.alt.altObject.IsChildOf(own.parent)) own = own.parent;
+                        c.chosenOwnPath = own.IsChildOf(c.alt.altObject) || c.alt.altObject.IsChildOf(own) ? null : PathOf(own, c.root);
+                    }
+                }
                 for (var t = bodyInfo.renderer.transform; t != null && t != c.root; t = t.parent)
                 {
                     if (humanoid.Contains(t)) break;
@@ -2582,6 +2714,23 @@ namespace AvatarTools.PopToggle
         }
 
         /// <summary>[v5] 입은 동안 Renderer Off (옵션)</summary>
+        /// <summary>[v7.11] 원래 기믹이 다른 버전을 고른 동안: 그 버전을 켜고, 지정한 메쉬 쪽은 끔</summary>
+        private AnimationClip BuildVisShowAlt(Ctx c)
+        {
+            var clip = NewClip($"{parameterName}_Vis_ShowAlt");
+            float D = c.duration;
+            foreach (var p in c.visActivePaths)
+                if (p != c.chosenOwnPath && !(c.chosenOwnPath != null && p.StartsWith(c.chosenOwnPath + "/")))
+                    SetCurve(clip, p, typeof(GameObject), "m_IsActive", Constant((0f, 1f), (D, 1f)));
+            foreach (var vp in c.variantHidePaths)
+                SetCurve(clip, vp, typeof(GameObject), "m_IsActive", vp == c.altShowPath ? Constant((0f, 1f), (D, 1f)) : Constant((0f, 0f), (D, 0f)));
+            if (!c.variantHidePaths.Contains(c.altShowPath))
+                SetCurve(clip, c.altShowPath, typeof(GameObject), "m_IsActive", Constant((0f, 1f), (D, 1f)));
+            if (c.chosenOwnPath != null)
+                SetCurve(clip, c.chosenOwnPath, typeof(GameObject), "m_IsActive", Constant((0f, 0f), (D, 0f)));
+            return clip;
+        }
+
         private AnimationClip BuildVisHide(Ctx c)
         {
             var clip = NewClip($"{parameterName}_Vis_Hide");
@@ -2645,6 +2794,9 @@ namespace AvatarTools.PopToggle
                 AddParam(ctrl, PPull, AnimatorControllerParameterType.Float, false);
                 AddParam(ctrl, PIsLocal, AnimatorControllerParameterType.Bool, false);
             }
+            // [v7.11] 원래 기믹의 전환 파라미터 (이름이 같으면 MA가 같은 파라미터로 합침)
+            if (clips.alt != null && !ctrl.parameters.Any(x => x.name == clips.alt.param))
+                AddParam(ctrl, clips.alt.param, clips.alt.type, false);
 
             // 레이어 인덱스를 먼저 정해 두고(Layer Control이 참조) 순서대로 생성
             idx = new LayerIndex { cloth = 0, body = 1, vis = -1, jiggle = -1, sound = -1, logic = -1 };
@@ -2758,6 +2910,16 @@ namespace AvatarTools.PopToggle
             {
                 var sShow = AddState(sm, "Visible", clips.visShow, new Vector3(600, 60));
                 AddLayerControl(sShow, selfIndex, 1f, 0f);
+                if (clips.visShowAlt != null && clips.alt != null)   // [v7.11] 원래 기믹의 전환 토글을 따라감
+                {
+                    var a = clips.alt;
+                    var sAlt = AddState(sm, "VisibleAlt", clips.visShowAlt, new Vector3(600, 180));
+                    AddLayerControl(sAlt, selfIndex, 1f, 0f);
+                    var t1 = Trans(sIdle, sAlt, 0f); t1.AddCondition(AnimatorConditionMode.If, 0, P); t1.AddCondition(a.mode, a.threshold, a.param);
+                    Trans(sAlt, sIdle, 0f).AddCondition(AnimatorConditionMode.IfNot, 0, P);
+                    Trans(sShow, sAlt, 0f).AddCondition(a.mode, a.threshold, a.param);
+                    Trans(sAlt, sShow, 0f).AddCondition(Negate(a.mode), a.threshold, a.param);
+                }
                 Trans(sIdle, sShow, 0f).AddCondition(AnimatorConditionMode.If, 0, P);
                 Trans(sShow, sIdle, 0f).AddCondition(AnimatorConditionMode.IfNot, 0, P);
             }
