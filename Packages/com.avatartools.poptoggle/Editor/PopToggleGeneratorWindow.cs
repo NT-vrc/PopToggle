@@ -1,5 +1,5 @@
 // =====================================================================================
-//  Pop Toggle Generator  v7.3  (VRChat Avatar / Unity Editor Tool)
+//  Pop Toggle Generator  v7.4  (VRChat Avatar / Unity Editor Tool)
 // -------------------------------------------------------------------------------------
 //  배치 : 반드시 "Editor" 폴더 안.  예) Assets/AvatarTools/PopToggle/Editor/PopToggleGeneratorWindow.cs
 //  메뉴 : Tools > Avatar Pop Toggle Generator
@@ -22,6 +22,8 @@
 //     · 원본 FBX는 그대로 두고, 복사한 메쉬 에셋(출력 폴더/Meshes)에 키를 넣어 Renderer에 연결 (Ctrl+Z로 되돌리기 가능)
 //     · 다시 누르면 같은 에셋의 PT_HemLift만 새로 만듦 (다른 셰이프키는 유지)
 //  4. (7.3) 올릴 높이 최대 80cm / 범위 최대 100cm, 직선 감쇠로 많이 올려도 접힘 없음, 바깥 밀기 최대 2cm
+//  5. (7.4) 걷어 올림 방식 변경: 새 밑단선 아래 천만 접어 올리고 위쪽은 그대로 (7.3의 상의 전체가 올라가는 문제 수정)
+//          "만든 셰이프키 삭제" 버튼: 원래 메쉬로 되돌림
 //  3. (7.2) "씬에서 미리보기" 토글: 켜면 씬의 메쉬에 '벗었을 때 값'을 바로 적용해 모양 확인
 //     · 미리보기 중 올릴 높이/범위를 바꾸면 마우스를 놓을 때 PT_HemLift를 자동으로 다시 만듦
 //     · 미리보기를 끄거나, 생성 버튼을 누르거나, 창을 닫으면 원래 값으로 되돌림
@@ -271,7 +273,9 @@ namespace AvatarTools.PopToggle
             public float onValue = 100f;    // 벗었을 때 (메인 토글 ON)
             public float offValue = 0f;     // 입었을 때 (메인 토글 OFF)
             public float liftCm = 10f;      // [v7.1] 자동 생성: 걷어 올릴 높이
-            public float bandCm = 25f;      // [v7.1] 자동 생성: 밑단에서 위로 영향 범위
+            public float bandCm = 25f;      // [v7.1] (7.4부터 사용 안 함, 저장값 호환용)
+            public float rollCm = 3f;       // [v7.4] 접혀 올라간 부분 두께
+            public Mesh originalMesh;       // [v7.4] 되돌리기용 원래 메쉬
             public bool showGen = false;    // [v7.1] UI 접힘 상태
             [NonSerialized] public bool preview;          // [v7.2] 씬 미리보기 중
             [NonSerialized] public float previewRestore;  // [v7.2] 미리보기 전 값
@@ -498,7 +502,7 @@ namespace AvatarTools.PopToggle
             EnsureStyles();
             scroll = EditorGUILayout.BeginScrollView(scroll);
 
-            EditorGUILayout.LabelField("Pop Toggle Generator  v7.3", titleStyle);   // [v7]
+            EditorGUILayout.LabelField("Pop Toggle Generator  v7.4", titleStyle);   // [v7]
             EditorGUILayout.Space(2);
 
             // =============== [v6] 기본 설정 ===============
@@ -986,10 +990,10 @@ namespace AvatarTools.PopToggle
                             using (new EditorGUI.IndentLevelScope())
                             {
                                 EditorGUI.BeginChangeCheck();
-                                e.liftCm = EditorGUILayout.Slider(new GUIContent("올릴 높이 (cm)", "밑단이 올라가는 양"), e.liftCm, 1f, 80f);   // [v7.3] 최대 30 → 80
-                                e.bandCm = EditorGUILayout.Slider(new GUIContent("영향 범위 (cm)", "밑단에서 이 높이까지만 움직임. 위쪽은 그대로"), e.bandCm, 3f, 100f);   // [v7.3] 최대 50 → 100
-                                if (e.liftCm > e.bandCm * 0.9f) e.bandCm = Mathf.Min(100f, e.liftCm / 0.9f);   // [v7.3] 높이를 올리면 범위가 따라 늘어남
-                                if (e.liftCm > e.bandCm * 0.9f) e.liftCm = e.bandCm * 0.9f;
+                                // [v7.4] 밑단만 접어 올림: 올릴 높이 아래 천만 움직이고 위쪽은 그대로
+                                e.liftCm = EditorGUILayout.Slider(new GUIContent("올릴 높이 (cm)", "밑단을 이만큼 위로 접어 올립니다. 그 위쪽 상의는 움직이지 않습니다"), e.liftCm, 1f, 50f);
+                                e.rollCm = EditorGUILayout.Slider(new GUIContent("접힌 부분 두께 (cm)", "접혀 올라간 천이 모이는 폭"), e.rollCm, 0.5f, 10f);
+                                if (e.rollCm > e.liftCm) e.rollCm = e.liftCm;
                                 // [v7.2] 미리보기 중이면 슬라이더를 놓을 때 다시 만들기
                                 if (EditorGUI.EndChangeCheck() && e.preview && e.shape == HemLiftShape) e.regenPending = true;
                                 if (e.regenPending && GUIUtility.hotControl == 0)
@@ -1004,6 +1008,15 @@ namespace AvatarTools.PopToggle
                                     {
                                         StopPreview(e);   // [v7.2]
                                         if (CreateHemLiftShape(e)) { e.shape = HemLiftShape; e.onValue = 100f; e.offValue = 0f; StartPreview(e); }   // [v7.2] 만든 뒤 바로 미리보기
+                                        GUIUtility.ExitGUI();
+                                    }
+                                // [v7.4] 만든 셰이프키 삭제 (원래 메쉬로 되돌리기)
+                                var origMesh = FindOriginalMesh(e);
+                                using (new EditorGUI.DisabledScope(origMesh == null))
+                                    if (GUILayout.Button(new GUIContent("만든 셰이프키 삭제 (원래 메쉬로)", origMesh == null ? "이 툴이 만든 셰이프키가 없습니다" : $"원래 메쉬 '{origMesh.name}'로 되돌립니다")))
+                                    {
+                                        StopPreview(e);
+                                        RevertHemLift(e, origMesh);
                                         GUIUtility.ExitGUI();
                                     }
                             }
@@ -1090,31 +1103,45 @@ namespace AvatarTools.PopToggle
 
             // 밑단 기준 높이와 몸 중심축 (Hips 있으면 Hips, 없으면 메쉬 중심)
             float bottom = world.Min(v => v.y);
-            float band = e.bandCm / 100f, lift = Mathf.Min(e.liftCm, e.bandCm * 0.9f) / 100f;
+            float lift = e.liftCm / 100f, roll = Mathf.Min(e.rollCm, e.liftCm) / 100f;   // [v7.4]
             GetHumanoidBones(out var hips);
             Vector3 center = hips != null ? hips.position : world.Aggregate(Vector3.zero, (a, v) => a + v) / n;
+            // [v7.4] 안전장치: 새 밑단선이 Hips보다 20cm 이상 올라가지 않게 (가슴·소매까지 딸려 오는 것 방지)
+            if (hips != null)
+            {
+                float maxLift = hips.position.y + 0.20f - bottom;
+                if (maxLift > 0.01f && lift > maxLift)
+                {
+                    Debug.LogWarning($"[PopToggle] 올릴 높이 {lift * 100f:0}cm → {maxLift * 100f:0}cm로 제한 (Hips + 20cm까지)", smr);
+                    lift = maxLift; roll = Mathf.Min(roll, lift);
+                }
+            }
 
             var deltas = new Vector3[n];
             int moved = 0;
             for (int i = 0; i < n; i++)
             {
+                // [v7.4] 접어 올리기: 새 밑단선(밑단 + lift) 아래의 천만 새 밑단선 바로 아래 'roll' 폭으로 모음.
+                //        새 밑단선 위쪽 정점은 전혀 움직이지 않음 (7.1~7.3은 상의 전체가 딸려 올라가는 문제가 있었음)
                 float h = world[i].y - bottom;
-                if (h >= band) continue;
-                float t = 1f - h / band;
-                // [v7.3] smoothstep → 직선 감쇠: 많이 올려도 천이 뒤집혀 접히지 않음 (높이 순서 유지)
+                if (h >= lift) continue;
+                float newH = lift - roll * (1f - h / lift);   // h=0 → lift-roll, h=lift → lift
+                float up = newH - h;
+                float t = 1f;
                 var outDir = new Vector3(world[i].x - center.x, 0f, world[i].z - center.z);
                 // [v7.3] 범위를 크게 잡아도 소매(팔)는 움직이지 않게: 몸통 축에서 35~50cm 밖은 점점 0
                 float radial = outDir.magnitude;
                 t *= 1f - Mathf.Clamp01((radial - 0.35f) / 0.15f);
                 if (t <= 0f) continue;
                 outDir = outDir.sqrMagnitude > 1e-8f ? outDir.normalized : Vector3.zero;
-                var dWorld = Vector3.up * (lift * t) + outDir * (Mathf.Min(lift * 0.25f, 0.02f) * t);   // [v7.3] 바깥 밀기는 최대 2cm
+                var dWorld = Vector3.up * (up * t) + outDir * (0.01f * t);   // [v7.4] 접힌 천은 몸 바깥쪽으로 1cm
                 deltas[i] = toWorld[i].inverse.MultiplyVector(dWorld);
                 moved++;
             }
             if (moved == 0) { EditorUtility.DisplayDialog("Pop Toggle", "움직일 정점을 찾지 못했습니다.", "확인"); return false; }
 
             // 복사본 메쉬: 기존 셰이프키는 유지, PT_HemLift만 새로
+            if (e.originalMesh == null && !src.name.EndsWith("_PT")) e.originalMesh = src;   // [v7.4] 되돌리기용
             var mesh = Object.Instantiate(src);
             mesh.name = src.name.EndsWith("_PT") ? src.name : src.name + "_PT";
             mesh.ClearBlendShapes();
@@ -1147,9 +1174,43 @@ namespace AvatarTools.PopToggle
                 smr.SetBlendShapeWeight(si, name != HemLiftShape && oldWeights.TryGetValue(name, out var w0) ? w0 : 0f);
             }
             EditorUtility.SetDirty(smr);
-            Debug.Log($"[PopToggle] '{smr.name}'에 {HemLiftShape} 생성 (정점 {moved}개, 올림 {lift * 100f:0.#}cm, 범위 {band * 100f:0.#}cm) → {path}", saved);
+            Debug.Log($"[PopToggle] '{smr.name}'에 {HemLiftShape} 생성 (정점 {moved}개, 올림 {lift * 100f:0.#}cm, 접힘 {roll * 100f:0.#}cm) → {path}", saved);
             if (!quiet) EditorUtility.DisplayDialog("Pop Toggle", $"'{smr.name}'에 {HemLiftShape} 셰이프키를 만들었습니다.\n씬에 미리보기로 바로 보여 드립니다. 마음에 안 들면 높이/범위 슬라이더를 움직여 보세요 (놓으면 다시 만들어짐).\n(원래 메쉬로 되돌리기: Ctrl+Z)", "확인");
             return true;
+        }
+
+        /// <summary>[v7.4] 이 툴이 만든 복사본 메쉬를 쓰고 있으면 원래 메쉬를 찾음 (없으면 null)</summary>
+        private static Mesh FindOriginalMesh(ShapeSyncEntry e)
+        {
+            var cur = e.renderer != null ? e.renderer.sharedMesh : null;
+            if (cur == null || cur.GetBlendShapeIndex(HemLiftShape) < 0) return null;
+            if (e.originalMesh != null && e.originalMesh != cur) return e.originalMesh;
+            // 7.1~7.3에서 만든 경우: 프리팹(FBX) 원본의 메쉬
+            var srcR = PrefabUtility.GetCorrespondingObjectFromOriginalSource(e.renderer);
+            if (srcR != null && srcR.sharedMesh != null && srcR.sharedMesh != cur) return srcR.sharedMesh;
+            // 그래도 없으면 같은 이름(_PT 제외)의 메쉬를 프로젝트에서 찾음
+            string baseName = cur.name.EndsWith("_PT") ? cur.name.Substring(0, cur.name.Length - 3) : cur.name;
+            foreach (var guid in AssetDatabase.FindAssets(baseName + " t:Mesh"))
+                foreach (var o in AssetDatabase.LoadAllAssetsAtPath(AssetDatabase.GUIDToAssetPath(guid)))
+                    if (o is Mesh m && m.name == baseName && m != cur && m.GetBlendShapeIndex(HemLiftShape) < 0 && m.vertexCount == cur.vertexCount) return m;
+            return null;
+        }
+
+        /// <summary>[v7.4] 원래 메쉬로 되돌림. 셰이프키 값은 이름으로 다시 맞추고, 연동 목록의 PT_HemLift 선택은 해제</summary>
+        private void RevertHemLift(ShapeSyncEntry e, Mesh orig)
+        {
+            var smr = e.renderer;
+            var cur = smr.sharedMesh;
+            var weights = new Dictionary<string, float>();
+            for (int i = 0; i < cur.blendShapeCount; i++) weights[cur.GetBlendShapeName(i)] = smr.GetBlendShapeWeight(i);
+            Undo.RecordObject(smr, "PopToggle HemLift 삭제");
+            smr.sharedMesh = orig;
+            for (int i = 0; i < orig.blendShapeCount; i++)
+                if (weights.TryGetValue(orig.GetBlendShapeName(i), out var w)) smr.SetBlendShapeWeight(i, w);
+            EditorUtility.SetDirty(smr);
+            if (e.shape == HemLiftShape) e.shape = "";
+            Debug.Log($"[PopToggle] '{smr.name}'을 원래 메쉬 '{orig.name}'로 되돌렸습니다. (복사본 에셋은 {outputRoot}/Meshes에 남아 있으니 필요 없으면 지우세요)", smr);
+            SceneView.RepaintAll();
         }
 
         private void DrawAdvancedOutput()
