@@ -1,5 +1,5 @@
 // =====================================================================================
-//  Pop Toggle Generator  v7.9  (VRChat Avatar / Unity Editor Tool)
+//  Pop Toggle Generator  v7.10  (VRChat Avatar / Unity Editor Tool)
 // -------------------------------------------------------------------------------------
 //  배치 : 반드시 "Editor" 폴더 안.  예) Assets/AvatarTools/PopToggle/Editor/PopToggleGeneratorWindow.cs
 //  메뉴 : Tools > Avatar Pop Toggle Generator
@@ -30,6 +30,8 @@
 //  8. (7.7) 걷어 올림 모양: 일자 / 가운데 아치(폭 조절), 앞쪽만, 앞으로 걷히는 정도
 //  9. (7.8) 앞/좌우 방향을 아바타 루트 회전 대신 Humanoid 다리 본으로 계산 (한쪽 절반만 올라가던 문제 수정)
 // 10. (7.9) 다른 버전 감지 확장: 본이 따로여도 같은 상위 오브젝트 아래 나란히 있는 메쉬(uped/downed)는 강제로 켜지 않음
+// 11. (7.10) 이름 짝(uped↔downed 등) 자동 감지 + 직접 지정 목록.
+// 11b. (7.10) 다른 버전이 있으면 기본으로 "벗은 동안 다른 버전 숨김": 지정한 메쉬만 켜고 나머지 버전은 꺼서 하나만 보이게
 //  6. (7.5) "같이 올릴 메쉬 (단추 등)": 상의와 따로 된 메쉬도 같은 밑단선으로 함께 접어 올림 (자동 찾기: 상의 하위 + 이름에 button/단추)
 //          켜져 있는 다른 셰이프키를 반영한 실제 모습 기준으로 계산
 //  3. (7.2) "씬에서 미리보기" 토글: 켜면 씬의 메쉬에 '벗었을 때 값'을 바로 적용해 모양 확인
@@ -199,6 +201,8 @@ namespace AvatarTools.PopToggle
         [SerializeField] private string bodyHideBlendShape = "";
         [SerializeField] private bool hideRendererWhileHidden = false; // 기본 OFF: 입은 동안은 기존 토글에 맡김
         [SerializeField] private bool forceVisibleWhileRevealed = true; // [v5] 벗은 동안 메쉬를 강제로 표시
+        [SerializeField] private bool hideOtherVariants = true;         // [v7.10] 다른 버전(uped/downed 등)은 벗은 동안 끔
+        [SerializeField] private List<Transform> manualVariants = new List<Transform>();   // [v7.10] 직접 지정한 다른 버전 오브젝트
         [SerializeField] private Transform clothing;
         [SerializeField] private string clothBlendShape = "";
         [SerializeField] private Transform clothingSlideTarget;
@@ -528,7 +532,7 @@ namespace AvatarTools.PopToggle
             EnsureStyles();
             scroll = EditorGUILayout.BeginScrollView(scroll);
 
-            EditorGUILayout.LabelField("Pop Toggle Generator  v7.9", titleStyle);   // [v7]
+            EditorGUILayout.LabelField("Pop Toggle Generator  v7.10", titleStyle);   // [v7]
             EditorGUILayout.Space(2);
 
             // =============== [v6] 기본 설정 ===============
@@ -1441,6 +1445,24 @@ namespace AvatarTools.PopToggle
                 bodyHideBlendShape = BlendShapePopup("보조: 숨김 셰이프키", smr, bodyHideBlendShape);
             if (bodyInfo.renderer != null && bodyInfo.separate)
                 hideRendererWhileHidden = EditorGUILayout.Toggle(new GUIContent("보조: 입은 동안 Renderer 끄기", "기본 OFF. 켜면 바지를 입은 동안 Renderer를 끔. 등장할 때는 항상 켜짐"), hideRendererWhileHidden);
+            // [v7.10] 다른 버전(uped/downed 등) 처리
+            if (bodyInfo.renderer != null && bodyInfo.separate && avatar != null)
+            {
+                var names = FindBodyVariants(avatar.transform).Select(v => v.name).Concat(ManualAndPairedVariants().Select(v => v.name)).Distinct().ToList();
+                EditorGUILayout.HelpBox((names.Count > 0 ? $"다른 버전 감지: {string.Join(", ", names)}" : "다른 버전 없음 (uped/downed처럼 두 개가 같이 보이면 아래에 직접 넣으세요)") +
+                                        $"\n등장할 때 보일 쪽: {bodyInfo.renderer.name}", names.Count > 0 ? MessageType.Info : MessageType.None);
+                hideOtherVariants = EditorGUILayout.Toggle(new GUIContent("벗은 동안 다른 버전 숨김 (권장)", "켜면 등장할 때 지정한 메쉬만 보이고 다른 버전은 꺼집니다. 다시 입으면 원래 메뉴 상태로 돌아갑니다"), hideOtherVariants);
+                if (manualVariants == null) manualVariants = new List<Transform>();
+                int rm = -1;
+                for (int i = 0; i < manualVariants.Count; i++)
+                    using (new EditorGUILayout.HorizontalScope())
+                    {
+                        manualVariants[i] = (Transform)EditorGUILayout.ObjectField(new GUIContent($"숨길 다른 버전 {i + 1}"), manualVariants[i], typeof(Transform), true);
+                        if (GUILayout.Button("빼기", EditorStyles.miniButton, GUILayout.Width(40))) rm = i;
+                    }
+                if (rm >= 0) manualVariants.RemoveAt(rm);
+                if (GUILayout.Button("+ 숨길 다른 버전 직접 추가", EditorStyles.miniButton)) manualVariants.Add(null);
+            }
             if (bodyInfo.renderer != null)
                 forceVisibleWhileRevealed = EditorGUILayout.Toggle(new GUIContent("벗은 동안 메쉬 강제 표시 (권장)", "[v5] SPS/다른 토글로 꺼져 있어도 등장 시 Renderer와 상위 오브젝트를 켜고, 바지를 다시 입을 때까지 유지"), forceVisibleWhileRevealed);
         }
@@ -2043,6 +2065,8 @@ namespace AvatarTools.PopToggle
             public List<VRCPhysBone> physBones = new List<VRCPhysBone>();   // [v5] 이 툴 전용 PhysBone만 (0~1개)
             public List<string> pbPaths = new List<string>();
             public List<string> visActivePaths = new List<string>();       // [v5] 등장 시 Active = 1로 만들 오브젝트들
+            public List<string> variantHidePaths = new List<string>();     // [v7.10] 벗은 동안 끌 다른 버전 오브젝트
+            public bool respectVariants;                                   // [v7.10] true면 다른 버전 전환을 기존 기믹에 맡김
             public List<string> variantNames = new List<string>();         // [v7.6] 같은 본을 쓰는 다른 버전 메쉬 (있으면 Renderer/자기 오브젝트 강제 표시 안 함)
             public GameObject sfx;
             public string sfxPath;
@@ -2079,6 +2103,30 @@ namespace AvatarTools.PopToggle
                 if (SharesVariantParent(bodyInfo.renderer.transform, r.transform, root)) result.Add(r);
             }
             return result;
+        }
+
+        /// <summary>
+        /// [v7.10] 직접 지정한 다른 버전 + 이름 짝으로 찾은 것.
+        ///  지정한 메쉬의 상위(아바타 루트 바로 아래까지) 이름에 up/down, on/off 등 짝이 있으면 같은 부모 아래의 짝 이름 오브젝트
+        /// </summary>
+        private List<Transform> ManualAndPairedVariants()
+        {
+            var list = new List<Transform>();
+            if (manualVariants != null) list.AddRange(manualVariants.Where(t => t != null));
+            if (avatar == null || bodyInfo == null || bodyInfo.renderer == null) return list;
+            var pairs = new[] { ("uped", "downed"), ("up", "down"), ("erect", "flaccid"), ("hard", "soft"), ("on", "off") };
+            for (var t = bodyInfo.renderer.transform; t != null && t != avatar.transform && t.parent != null; t = t.parent)
+            {
+                string nm = t.name.ToLowerInvariant();
+                foreach (var (a, b) in pairs)
+                {
+                    string other = nm.Contains(a) ? nm.Replace(a, b) : nm.Contains(b) ? nm.Replace(b, a) : null;
+                    if (other == null) continue;
+                    foreach (Transform sib in t.parent)
+                        if (sib != t && sib.name.ToLowerInvariant() == other && !list.Contains(sib)) list.Add(sib);
+                }
+            }
+            return list;
         }
 
         /// <summary>[v7.9] a와 b가 아바타 루트/Humanoid 본이 아닌 같은 상위 오브젝트(2단계 이내) 아래에 있는지</summary>
@@ -2123,13 +2171,32 @@ namespace AvatarTools.PopToggle
                 // [v7.6] 같은 본을 쓰는 다른 버전 메쉬(예: uped / downed) 감지 → 기존 전환 기믹을 존중
                 var variants = FindBodyVariants(c.root);
                 c.variantNames = variants.Select(x => x.name).ToList();
+                c.respectVariants = variants.Count > 0 && !hideOtherVariants;   // [v7.10]
+                // [v7.10] 숨김 모드: 각 다른 버전에서, 지정한 메쉬와 갈라지는 지점의 오브젝트를 벗은 동안 끔
+                if (hideOtherVariants)
+                    foreach (var vr in variants)
+                    {
+                        var vt = vr.transform;
+                        while (vt.parent != null && vt.parent != c.root && !bodyInfo.renderer.transform.IsChildOf(vt.parent)) vt = vt.parent;
+                        if (bodyInfo.renderer.transform.IsChildOf(vt)) continue;   // 안전장치: 지정한 메쉬를 포함하면 끄지 않음
+                        string vp = PathOf(vt, c.root);
+                        if (!c.variantHidePaths.Contains(vp)) c.variantHidePaths.Add(vp);
+                    }
+                // [v7.10] 직접 지정 + 이름 짝(uped↔downed 등)으로 찾은 다른 버전도 끔
+                if (hideOtherVariants)
+                    foreach (var mt in ManualAndPairedVariants())
+                    {
+                        if (mt == null || !mt.IsChildOf(c.root) || mt == c.root || bodyInfo.renderer.transform.IsChildOf(mt)) continue;
+                        string mp = PathOf(mt, c.root);
+                        if (!c.variantHidePaths.Contains(mp)) { c.variantHidePaths.Add(mp); c.variantNames.Add(mt.name); }
+                    }
                 for (var t = bodyInfo.renderer.transform; t != null && t != c.root; t = t.parent)
                 {
                     if (humanoid.Contains(t)) break;
                     if (clothing != null && clothing.IsChildOf(t) && t != bodyInfo.renderer.transform) continue; // 바지까지 포함하는 상위는 이미 켜져 있음
                     // [v7.6] 다른 버전을 포함하지 않는 오브젝트(= 이 버전만의 오브젝트)는 강제로 켜지 않음
                     //        → 기존 기믹이 끈 버전이 같이 튀어나오는 문제 방지. 공통 상위(SPS 루트 등)는 계속 켬
-                    if (variants.Count > 0 && !variants.Any(v => v.transform.IsChildOf(t))) continue;
+                    if (!hideOtherVariants && variants.Count > 0 && !variants.Any(v => v.transform.IsChildOf(t))) continue;   // [v7.10] 숨김 모드면 지정한 쪽은 강제로 켬
                     c.visActivePaths.Add(PathOf(t, c.root));
                 }
             }
@@ -2508,7 +2575,8 @@ namespace AvatarTools.PopToggle
             var clip = NewClip($"{parameterName}_Vis_Show");
             float D = c.duration;
             foreach (var p in c.visActivePaths) SetCurve(clip, p, typeof(GameObject), "m_IsActive", Constant((0f, 1f), (D, 1f)));
-            if (c.variantNames.Count == 0)   // [v7.6] 다른 버전이 있으면 Renderer는 기존 기믹에 맡김
+            foreach (var vp in c.variantHidePaths) SetCurve(clip, vp, typeof(GameObject), "m_IsActive", Constant((0f, 0f), (D, 0f)));   // [v7.10] 다른 버전 끄기
+            if (!c.respectVariants)   // [v7.6] 다른 버전을 기존 기믹에 맡길 때는 Renderer도 맡김
                 SetCurve(clip, c.bodyRendererPath, c.bodyRendererType, "m_Enabled", Constant((0f, 0f), (c.popStart, 1f), (D, 1f)));
             return clip;
         }
@@ -2876,7 +2944,7 @@ namespace AvatarTools.PopToggle
             // [v5] 가시성 검증: 등장 시 반드시 켜지는지
             if (c.bodyRendererPath != null)
             {
-                if (clips.visShow != null && c.variantNames.Count > 0)   // [v7.6]
+                if (clips.visShow != null && c.respectVariants)   // [v7.6]
                     sb.AppendLine($"● 가시성: 다른 버전 메쉬 감지 [{string.Join(", ", c.variantNames)}] → 어느 버전을 보일지는 기존 기믹에 맡김. 공통 상위만 강제 표시 {c.visActivePaths.Count}개");
                 else if (clips.visShow != null)
                 {
