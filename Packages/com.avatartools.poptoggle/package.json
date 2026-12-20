@@ -1,7 +1,7 @@
 {
   "name": "com.avatartools.poptoggle",
   "displayName": "Pop Toggle Generator",
-  "version": "7.7.0",
+  "version": "7.8.0",
   "unity": "2022.3",
   "description": "VRChat avatar pop toggle generator",
   "license": "MIT",

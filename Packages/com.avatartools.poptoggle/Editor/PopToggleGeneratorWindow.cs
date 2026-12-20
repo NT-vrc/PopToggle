@@ -1,5 +1,5 @@
 // =====================================================================================
-//  Pop Toggle Generator  v7.7  (VRChat Avatar / Unity Editor Tool)
+//  Pop Toggle Generator  v7.8  (VRChat Avatar / Unity Editor Tool)
 // -------------------------------------------------------------------------------------
 //  배치 : 반드시 "Editor" 폴더 안.  예) Assets/AvatarTools/PopToggle/Editor/PopToggleGeneratorWindow.cs
 //  메뉴 : Tools > Avatar Pop Toggle Generator
@@ -28,6 +28,7 @@
 //          등장할 때 그 버전의 오브젝트/Renderer를 강제로 켜지 않음 → 두 개가 동시에 보이던 문제 수정
 //          (공통 상위 오브젝트는 계속 켬. 어느 버전을 보일지는 기존 기믹이 결정)
 //  8. (7.7) 걷어 올림 모양: 일자 / 가운데 아치(폭 조절), 앞쪽만, 앞으로 걷히는 정도
+//  9. (7.8) 앞/좌우 방향을 아바타 루트 회전 대신 Humanoid 다리 본으로 계산 (한쪽 절반만 올라가던 문제 수정)
 //  6. (7.5) "같이 올릴 메쉬 (단추 등)": 상의와 따로 된 메쉬도 같은 밑단선으로 함께 접어 올림 (자동 찾기: 상의 하위 + 이름에 button/단추)
 //          켜져 있는 다른 셰이프키를 반영한 실제 모습 기준으로 계산
 //  3. (7.2) "씬에서 미리보기" 토글: 켜면 씬의 메쉬에 '벗었을 때 값'을 바로 적용해 모양 확인
@@ -526,7 +527,7 @@ namespace AvatarTools.PopToggle
             EnsureStyles();
             scroll = EditorGUILayout.BeginScrollView(scroll);
 
-            EditorGUILayout.LabelField("Pop Toggle Generator  v7.7", titleStyle);   // [v7]
+            EditorGUILayout.LabelField("Pop Toggle Generator  v7.8", titleStyle);   // [v7]
             EditorGUILayout.Space(2);
 
             // =============== [v6] 기본 설정 ===============
@@ -1175,9 +1176,7 @@ namespace AvatarTools.PopToggle
             var deltas = new Vector3[n];
             moved = 0;
             // [v7.7] 아바타 기준 좌우/앞 방향
-            var axisRoot = avatar != null ? avatar.transform : smr.transform;
-            Vector3 right = Vector3.ProjectOnPlane(axisRoot.right, Vector3.up).normalized;
-            Vector3 fwd = Vector3.ProjectOnPlane(axisRoot.forward, Vector3.up).normalized;
+            GetBodyAxes(smr, out var right, out var fwd);   // [v7.8] 루트 회전 대신 다리 본으로 방향 계산
             float halfArch = Mathf.Max(0.01f, e.archWidthCm / 200f);
             for (int i = 0; i < n; i++)
             {
@@ -1244,6 +1243,31 @@ namespace AvatarTools.PopToggle
             EditorUtility.SetDirty(smr);
             Debug.Log($"[PopToggle] '{smr.name}'에 {HemLiftShape} 생성 (정점 {moved}개) → {path}", saved);
             return true;
+        }
+
+        /// <summary>
+        /// [v7.8] 아바타의 좌우(right)/앞(fwd) 방향. 루트 오브젝트 회전은 FBX에 따라 틀어져 있을 수 있어
+        ///  Humanoid 왼다리→오른다리(없으면 어깨) 방향으로 계산. 실패하면 아바타 루트 방향
+        /// </summary>
+        private void GetBodyAxes(SkinnedMeshRenderer fallback, out Vector3 right, out Vector3 fwd)
+        {
+            right = Vector3.zero;
+            var anim = avatar != null ? avatar.GetComponent<Animator>() : null;
+            if (anim != null && anim.isHuman)
+            {
+                var l = anim.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+                var r = anim.GetBoneTransform(HumanBodyBones.RightUpperLeg);
+                if (l == null || r == null) { l = anim.GetBoneTransform(HumanBodyBones.LeftUpperArm); r = anim.GetBoneTransform(HumanBodyBones.RightUpperArm); }
+                if (l != null && r != null) right = Vector3.ProjectOnPlane(r.position - l.position, Vector3.up);
+            }
+            if (right.sqrMagnitude < 1e-6f)
+            {
+                var root = avatar != null ? avatar.transform : fallback.transform;
+                right = Vector3.ProjectOnPlane(root.right, Vector3.up);
+                if (right.sqrMagnitude < 1e-6f) right = Vector3.right;
+            }
+            right.Normalize();
+            fwd = Vector3.Cross(right, Vector3.up).normalized;   // Unity: right × up = forward
         }
 
         /// <summary>[v7.5] 단추 등 같이 올릴 메쉬 후보: 상의 하위 메쉬 + 이름에 button/단추가 들어간 메쉬 (바지·BodyPart 제외)</summary>
