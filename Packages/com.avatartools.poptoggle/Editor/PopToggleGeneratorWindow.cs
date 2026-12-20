@@ -1,5 +1,5 @@
 // =====================================================================================
-//  Pop Toggle Generator  v7.2  (VRChat Avatar / Unity Editor Tool)
+//  Pop Toggle Generator  v7.3  (VRChat Avatar / Unity Editor Tool)
 // -------------------------------------------------------------------------------------
 //  배치 : 반드시 "Editor" 폴더 안.  예) Assets/AvatarTools/PopToggle/Editor/PopToggleGeneratorWindow.cs
 //  메뉴 : Tools > Avatar Pop Toggle Generator
@@ -21,6 +21,7 @@
 //     · 지금 씬 자세 기준으로 메쉬의 가장 낮은 부분(밑단)부터 '범위' 높이까지를 위로 걷어 올리는 키(PT_HemLift) 생성
 //     · 원본 FBX는 그대로 두고, 복사한 메쉬 에셋(출력 폴더/Meshes)에 키를 넣어 Renderer에 연결 (Ctrl+Z로 되돌리기 가능)
 //     · 다시 누르면 같은 에셋의 PT_HemLift만 새로 만듦 (다른 셰이프키는 유지)
+//  4. (7.3) 올릴 높이 최대 80cm / 범위 최대 100cm, 직선 감쇠로 많이 올려도 접힘 없음, 바깥 밀기 최대 2cm
 //  3. (7.2) "씬에서 미리보기" 토글: 켜면 씬의 메쉬에 '벗었을 때 값'을 바로 적용해 모양 확인
 //     · 미리보기 중 올릴 높이/범위를 바꾸면 마우스를 놓을 때 PT_HemLift를 자동으로 다시 만듦
 //     · 미리보기를 끄거나, 생성 버튼을 누르거나, 창을 닫으면 원래 값으로 되돌림
@@ -269,8 +270,8 @@ namespace AvatarTools.PopToggle
             public string shape = "";
             public float onValue = 100f;    // 벗었을 때 (메인 토글 ON)
             public float offValue = 0f;     // 입었을 때 (메인 토글 OFF)
-            public float liftCm = 6f;       // [v7.1] 자동 생성: 걷어 올릴 높이
-            public float bandCm = 15f;      // [v7.1] 자동 생성: 밑단에서 위로 영향 범위
+            public float liftCm = 10f;      // [v7.1] 자동 생성: 걷어 올릴 높이
+            public float bandCm = 25f;      // [v7.1] 자동 생성: 밑단에서 위로 영향 범위
             public bool showGen = false;    // [v7.1] UI 접힘 상태
             [NonSerialized] public bool preview;          // [v7.2] 씬 미리보기 중
             [NonSerialized] public float previewRestore;  // [v7.2] 미리보기 전 값
@@ -497,7 +498,7 @@ namespace AvatarTools.PopToggle
             EnsureStyles();
             scroll = EditorGUILayout.BeginScrollView(scroll);
 
-            EditorGUILayout.LabelField("Pop Toggle Generator  v7.2", titleStyle);   // [v7]
+            EditorGUILayout.LabelField("Pop Toggle Generator  v7.3", titleStyle);   // [v7]
             EditorGUILayout.Space(2);
 
             // =============== [v6] 기본 설정 ===============
@@ -985,8 +986,9 @@ namespace AvatarTools.PopToggle
                             using (new EditorGUI.IndentLevelScope())
                             {
                                 EditorGUI.BeginChangeCheck();
-                                e.liftCm = EditorGUILayout.Slider(new GUIContent("올릴 높이 (cm)", "밑단이 올라가는 양"), e.liftCm, 1f, 30f);
-                                e.bandCm = EditorGUILayout.Slider(new GUIContent("영향 범위 (cm)", "밑단에서 이 높이까지만 움직임. 위쪽은 그대로"), e.bandCm, 3f, 50f);
+                                e.liftCm = EditorGUILayout.Slider(new GUIContent("올릴 높이 (cm)", "밑단이 올라가는 양"), e.liftCm, 1f, 80f);   // [v7.3] 최대 30 → 80
+                                e.bandCm = EditorGUILayout.Slider(new GUIContent("영향 범위 (cm)", "밑단에서 이 높이까지만 움직임. 위쪽은 그대로"), e.bandCm, 3f, 100f);   // [v7.3] 최대 50 → 100
+                                if (e.liftCm > e.bandCm * 0.9f) e.bandCm = Mathf.Min(100f, e.liftCm / 0.9f);   // [v7.3] 높이를 올리면 범위가 따라 늘어남
                                 if (e.liftCm > e.bandCm * 0.9f) e.liftCm = e.bandCm * 0.9f;
                                 // [v7.2] 미리보기 중이면 슬라이더를 놓을 때 다시 만들기
                                 if (EditorGUI.EndChangeCheck() && e.preview && e.shape == HemLiftShape) e.regenPending = true;
@@ -1099,10 +1101,14 @@ namespace AvatarTools.PopToggle
                 float h = world[i].y - bottom;
                 if (h >= band) continue;
                 float t = 1f - h / band;
-                t = t * t * (3f - 2f * t);   // smoothstep
+                // [v7.3] smoothstep → 직선 감쇠: 많이 올려도 천이 뒤집혀 접히지 않음 (높이 순서 유지)
                 var outDir = new Vector3(world[i].x - center.x, 0f, world[i].z - center.z);
+                // [v7.3] 범위를 크게 잡아도 소매(팔)는 움직이지 않게: 몸통 축에서 35~50cm 밖은 점점 0
+                float radial = outDir.magnitude;
+                t *= 1f - Mathf.Clamp01((radial - 0.35f) / 0.15f);
+                if (t <= 0f) continue;
                 outDir = outDir.sqrMagnitude > 1e-8f ? outDir.normalized : Vector3.zero;
-                var dWorld = Vector3.up * (lift * t) + outDir * (lift * 0.25f * t);
+                var dWorld = Vector3.up * (lift * t) + outDir * (Mathf.Min(lift * 0.25f, 0.02f) * t);   // [v7.3] 바깥 밀기는 최대 2cm
                 deltas[i] = toWorld[i].inverse.MultiplyVector(dWorld);
                 moved++;
             }
